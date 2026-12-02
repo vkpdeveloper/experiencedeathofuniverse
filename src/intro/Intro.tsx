@@ -3,35 +3,49 @@ import { CinematicEffects } from '../engine/CinematicEffects'
 import { navigate } from '../engine/route'
 import { Stage } from '../engine/Stage'
 import { Backdrop } from '../engine/universe/Backdrop'
+import { Devour } from './Devour'
 import { Guide, type TalkLevel } from './Guide'
 
 const LINES = [
   'Oh, hi! You found me.',
-  'Look around. Every star and galaxy out there belongs to a universe that is 13.8 billion years old.',
+  "Don't mind the black hole. It's been eating me for a while.",
+  'Every star out there belongs to a universe 13.8 billion years old.',
   'And one day, all of it is going to end.',
-  'Physicists have worked out a few ways it could happen. I picked the twelve best. Some of them are truly terrifying.',
-  'Choose one and I will take you there. Pause, rewind, zoom in, or race through billions of years whenever you like.',
-  'Ready to watch the universe die?',
+  'Physicists have worked out many ways it could happen. I picked twelve.',
+  'Pick one. Pause, rewind, or race through billions of years.',
+  "Ready to watch the universe die? I'll go first.",
 ]
 
 const CHARS_PER_SECOND = 34
 
+/**
+ * The guide talks while a black hole slowly eats her. Each line she is
+ * pulled in a little further; after her last word she falls in and is gone,
+ * then the menu appears.
+ */
 export function Intro() {
   const talk = useRef<TalkLevel>({ current: 0 }).current
   const [line, setLine] = useState(0)
   const [shown, setShown] = useState(0)
-  const [leaving, setLeaving] = useState(false)
+  const [falling, setFalling] = useState(false)
+  const [gone, setGone] = useState(false)
   const text = LINES[line]
   const done = shown >= text.length
+  const last = line === LINES.length - 1
 
-  const finish = useCallback(() => {
-    setLeaving(true)
-    window.setTimeout(() => navigate('menu'), 700)
+  const fall = useCallback(() => {
+    talk.current = 0
+    setFalling(true)
+  }, [talk])
+
+  const onGone = useCallback(() => {
+    setGone(true)
+    window.setTimeout(() => navigate('menu'), 900)
   }, [])
 
   // Typewriter, which also drives the guide's mouth.
   useEffect(() => {
-    if (done) {
+    if (done || falling) {
       talk.current = 0
       return
     }
@@ -41,25 +55,27 @@ export function Intro() {
       setShown((n) => n + 1)
     }, 1000 / CHARS_PER_SECOND)
     return () => window.clearTimeout(id)
-  }, [done, shown, text, talk])
+  }, [done, falling, shown, text, talk])
 
   const advance = useCallback(() => {
+    if (falling) return
     if (!done) {
       setShown(text.length)
-    } else if (line < LINES.length - 1) {
+    } else if (!last) {
       setLine((l) => l + 1)
       setShown(0)
     } else {
-      finish()
+      fall()
     }
-  }, [done, line, text.length, finish])
+  }, [falling, done, last, text.length, fall])
 
-  // After a line finishes, give it time to land, then continue.
+  // After a line finishes, give it time to land, then continue. Her last
+  // line ends with her falling in almost at once.
   useEffect(() => {
-    if (!done) return
-    const id = window.setTimeout(advance, 1400 + text.length * 22)
+    if (!done || falling) return
+    const id = window.setTimeout(advance, last ? 500 : 1400 + text.length * 22)
     return () => window.clearTimeout(id)
-  }, [done, advance, text.length])
+  }, [done, falling, last, advance, text.length])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -67,19 +83,22 @@ export function Intro() {
         e.preventDefault()
         advance()
       }
-      if (e.key === 'Escape') finish()
+      if (e.key === 'Escape') fall()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [advance, finish])
+  }, [advance, fall])
+
+  // How far through the conversation she is, counting the current line.
+  const pull = (line + shown / text.length) / LINES.length
 
   return (
-    <div className={`transition-opacity duration-700 ${leaving ? 'opacity-0' : 'opacity-100'}`} onClick={advance}>
+    <div className={`transition-opacity duration-700 ${gone ? 'opacity-0' : 'opacity-100'}`} onClick={advance}>
       <Stage interactive={false}>
         <Backdrop />
-        <group position={[0, 0.45, 5]} scale={0.95}>
-          <Guide talk={talk} waving={line === 0} />
-        </group>
+        <Devour pull={pull} falling={falling} onGone={onGone}>
+          <Guide talk={talk} waving={line === 0 || falling} />
+        </Devour>
         <CinematicEffects bloom={1.25} />
       </Stage>
 
@@ -88,7 +107,9 @@ export function Intro() {
           {text.slice(0, shown)}
           <span className="opacity-0">{text.slice(shown)}</span>
         </p>
-        <p className={`mt-6 text-xs tracking-[0.2em] text-white/40 uppercase transition-opacity ${done ? 'opacity-100' : 'opacity-0'}`}>
+        <p
+          className={`mt-6 text-xs tracking-[0.2em] text-white/40 uppercase transition-opacity ${done && !falling ? 'opacity-100' : 'opacity-0'}`}
+        >
           Tap to continue
         </p>
       </div>
@@ -96,7 +117,7 @@ export function Intro() {
       <button
         onClick={(e) => {
           e.stopPropagation()
-          finish()
+          fall()
         }}
         className="fixed top-4 right-4 rounded-full px-3 py-1.5 text-sm text-white/50 transition hover:text-white sm:top-6 sm:right-6"
       >
