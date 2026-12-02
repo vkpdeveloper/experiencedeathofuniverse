@@ -154,6 +154,28 @@ export function secondsLeft(p: number) {
 export const logDtAt = (p: number) => Math.log10(Math.max(secondsLeft(p), 1e-60))
 
 // ---------------------------------------------------------------------------
+// Pacing. Everything in this folder is written against the story position
+// above (0 today, 1 the rip). The player's progress runs through it unevenly:
+// the last act, from the nucleus on, is given room to build, and after the rip
+// the screen stays black and silent until the timeline runs out.
+
+export const DURATION = 120
+/** [real seconds, story position] */
+const PACING = [
+  [0, 0],
+  [84.5, 0.79],
+  [97, 0.935],
+  [100.5, 0.955],
+  [105.5, 0.98],
+  [113, P_PLANCK],
+  [115, 1],
+] as const
+/** Story position at a player progress. */
+export const storyAt = keyframes(PACING.map(([seconds, s]) => [seconds / DURATION, s] as const))
+/** Player progress at which the story reaches a position. */
+export const progressOf = keyframes(PACING.map(([seconds, s]) => [s, seconds / DURATION] as const))
+
+// ---------------------------------------------------------------------------
 // What gets torn, and when.
 
 /**

@@ -14,24 +14,40 @@ import { integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
  * the last stars, the black hole flashes) and races through the empty decades.
  */
 const L_OFFSET = 7
-export const clockPoints: [number, number][] = [
-  [0, L_OFFSET],
-  [0.06, 9.0], // 1 billion years
-  [0.08, 9.3], // 2 billion years: the Large Magellanic Cloud has merged
-  [0.2, 10.0], // 10 billion years: Milky Way and Andromeda have merged
-  [0.34, 11.4], // 250 billion years: every other galaxy has gone
-  [0.45, 12.9], // 8 trillion years: only red dwarfs left
-  [0.55, 14.2], // 160 trillion years: starlight is over
-  [0.62, 20.5], // galaxy evaporated
-  [0.67, 31], // last stars swallowed by the central black hole
-  [0.75, 40], // matter decayed
-  [0.79, 68.8], // stellar black holes start to pop
-  [0.86, 72.6], // last stellar black hole
-  [0.885, 94.5],
-  [0.93, 96.9], // central black hole evaporates (~0.925)
-  [0.985, 115],
-  [1, 1000],
-]
+
+/** Real seconds the ending runs at 1x. Moments below are written in seconds. */
+export const DURATION = 114
+/** Seconds into the film -> timeline progress. */
+export const at = (seconds: number) => seconds / DURATION
+
+export const clockPoints: [number, number][] = (
+  [
+    [0, L_OFFSET],
+    [5.5, 9.0], // 1 billion years
+    [7, 9.3], // 2 billion years: the Large Magellanic Cloud has merged
+    [10.5, 9.544], // 3.5 billion years: Andromeda fills the sky
+    [17, 9.74], // 5.5 billion years: flung apart after the first pass (4.4 billion)
+    [24, 10.0], // 10 billion years: Milky Way and Andromeda have merged
+    [36, 11.4], // 250 billion years: every other galaxy has gone
+    [45, 12.9], // 8 trillion years: only red dwarfs left
+    [53, 13.9],
+    [56.5, 14.0], // 100 trillion years: the last star goes out (held, so it is seen alone)
+    [58.5, 14.6], // nothing shines
+    [61, 17.3], // dead stars start to be flung out of the galaxy
+    [67, 20.5], // galaxy evaporated
+    [68.5, 24], // the rest spiral inward
+    [74, 31], // last stars swallowed by the central black hole
+    [76, 36.5],
+    [82, 39.6], // matter decayed
+    [83, 40.5],
+    [85.5, 68.8], // stellar black holes start to pop
+    [93.5, 72.6], // last stellar black hole
+    [97, 94.5],
+    [101.5, 96.9], // central black hole evaporates (~101.2 s)
+    [110, 115],
+    [DURATION, 1000],
+  ] as const
+).map(([seconds, L]) => [at(seconds), L])
 export const logClock = keyframes(clockPoints)
 
 /** log10(years from now), valid for every progress (approximate below 1e7 yr). */
@@ -201,6 +217,15 @@ export const CENTRAL_BH_ETA = log10EvaporationYears(CENTRAL_BH_MASS) // ~96.8
 
 /** Progress at which the central black hole finishes evaporating: the last light. */
 export const FLASH_PROGRESS = inverseKeyframes(clockPoints)(CENTRAL_BH_ETA)
+
+/** Real seconds since the last flash (negative before it). */
+export const secondsSinceFlash = (p: number) => (p - FLASH_PROGRESS) * DURATION
+
+/** Seconds the shell of the last light takes to spread out, redden and pass the viewer. */
+export const SHELL_SECONDS = 7
+
+/** Stars are born until the gas runs out and the smallest live ~10^13 yr: the last dies at 10^14 yr. */
+export const LAST_STAR_ETA = 14
 
 /** Hawking temperature 6.17e-8 K x (Msun / M). Mass shrinks as (1 - t/tau)^(1/3). */
 export function centralBlackHole(eta: number) {

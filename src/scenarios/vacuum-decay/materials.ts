@@ -59,6 +59,8 @@ export function createVacuumFieldMaterial(seed: number, bubble: BubbleUniforms) 
       uOpacity: { value: 1 },
       uTint: { value: new Color(1, 1, 1) },
       uSizeScale: { value: 1 },
+      /** Extra size for galaxies hundreds of Mpc away, so the far web still reads. */
+      uFarBoost: { value: 0 },
       uFadeDistance: { value: 1600 },
       uViewportHeight: { value: 1000 },
       uPixelRatio: { value: 1 },
@@ -73,6 +75,7 @@ export function createVacuumFieldMaterial(seed: number, bubble: BubbleUniforms) 
       attribute float brightness;
       uniform float uExpansion;
       uniform float uSizeScale;
+      uniform float uFarBoost;
       uniform float uFadeDistance;
       uniform float uViewportHeight;
       uniform float uPixelRatio;
@@ -85,7 +88,7 @@ export function createVacuumFieldMaterial(seed: number, bubble: BubbleUniforms) 
         float vis = vacuumVisibility(wp);
         vec4 mv = modelViewMatrix * vec4(center, 1.0);
         float dist = length(mv.xyz);
-        float worldSize = gSize * uSizeScale;
+        float worldSize = gSize * uSizeScale * (1.0 + uFarBoost * smoothstep(20.0, 700.0, dist));
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
         // 1.6 CSS pixels, so phones (dpr 2-3) see the same deep field as desktops.
         float minPx = 1.6 * uPixelRatio;
@@ -179,10 +182,15 @@ export function createVacuumStarMaterial(bubble: BubbleUniforms, { opacity = 1, 
 }
 
 /**
- * The wall itself, drawn as a faint thin shell so the eye can find it. A thin
- * emitting shell looks brighter where we see it edge-on (path length ~ 1/cos).
- * What a real Higgs wall would radiate has never been calculated, so this is a
- * visual guide, not a prediction.
+ * The wall, drawn so the eye can find it: a black disc with a hair-thin cold
+ * rim, and just inside the rim a veil of fine streaks falling inward and
+ * reddening as they go, where the swept space has begun to collapse.
+ * What a real Higgs wall would radiate has never been calculated, and nothing
+ * can be seen ahead of it, so this is a guide for the eye, not a prediction.
+ *
+ * Everything is a function of the view ray's impact parameter b (its closest
+ * approach to the bubble's centre, in radii): 1 at the rim, 0 dead centre.
+ * The mesh is a slightly oversized sphere that only supplies the pixels.
  */
 export function createWallMaterial(bubble: BubbleUniforms) {
   return new ShaderMaterial({
@@ -190,34 +198,32 @@ export function createWallMaterial(bubble: BubbleUniforms) {
       uSeen: bubble.uSeen,
       uIntensity: { value: 1 },
       uPhase: { value: 0 },
-      uEdge: { value: 0.7 },
-      uShell: { value: 0.006 },
-      uEdgePower: { value: 6 },
-      uColor: { value: new Color(0.55, 0.62, 1.0) },
+      /** Bubble radius in world units (the mesh is drawn a little larger). */
+      uRadius: { value: 1 },
+      /** Width of the rim line and of the veil behind it, in radii. */
+      uRim: { value: 0.004 },
+      uVeil: { value: 0.07 },
     },
     vertexShader: /* glsl */ `
-      varying vec3 vNormal;
-      varying vec3 vWorld;
-      varying vec3 vObject;
+      varying vec3 vView;
+      varying vec3 vCentre;
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorld = wp.xyz;
-        vObject = position;
-        vNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        // View space is camera-relative, so it stays exact at any scale.
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vView = mv.xyz;
+        vCentre = modelViewMatrix[3].xyz;
+        gl_Position = projectionMatrix * mv;
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uSeen;
       uniform float uIntensity;
       uniform float uPhase;
-      uniform float uEdge;
-      uniform float uShell;
-      uniform float uEdgePower;
-      uniform vec3 uColor;
-      varying vec3 vNormal;
-      varying vec3 vWorld;
-      varying vec3 vObject;
+      uniform float uRadius;
+      uniform float uRim;
+      uniform float uVeil;
+      varying vec3 vView;
+      varying vec3 vCentre;
       float wallHash(vec3 p) {
         p = fract(p * vec3(0.1031, 0.1030, 0.0973));
         p += dot(p, p.yxz + 33.33);
@@ -233,20 +239,36 @@ export function createWallMaterial(bubble: BubbleUniforms) {
           f.z);
       }
       void main() {
-        vec3 v = normalize(cameraPosition - vWorld);
-        float mu = abs(dot(normalize(vNormal), v));
-        // Limb-brightened thin shell, plus slow travelling bands so the wall
-        // visibly moves. Both are a guide for the eye: the real wall is a
-        // field gradient about 10^-34 m thick and gives off no light ahead.
-        float shell = min(1.0 / max(mu, 0.008), 125.0);
-        float edge = pow(1.0 - mu, uEdgePower);
-        // The surface crawls: thin bright seams that slide over it and never
-        // repeat, so the wall reads as a moving skin rather than a drawn ring.
-        vec3 q = vObject * 8.0 + 0.9 * vec3(wallNoise(vObject * 3.0 + uPhase * 0.05), wallNoise(vObject * 3.0 + 7.0 - uPhase * 0.04), wallNoise(vObject * 3.0 + 13.0));
-        float n = wallNoise(q + vec3(0.0, uPhase * 0.06, 0.0)) * 0.6 + wallNoise(q * 2.3 - vec3(uPhase * 0.09, 0.0, 0.0)) * 0.4;
-        float seams = pow(clamp(1.0 - abs(n - 0.5) * 4.0, 0.0, 1.0), 3.0);
-        float skin = 0.6 + 0.6 * n + 0.5 * seams;
-        vec3 col = uColor * (uShell * shell * skin * 1.6 + uEdge * edge * (0.7 + 0.5 * n));
+        vec3 rd = normalize(vView);
+        vec3 centre = vCentre;
+        // A cross product, not r^2 - (r.d)^2: that cancels badly from far away.
+        float b = length(cross(centre, rd)) / uRadius;
+        float depth = 1.0 - b; // 0 at the rim, growing inward
+        // Never thinner than a pixel and a half, or the rim crawls.
+        float rimWidth = max(uRim, 1.5 * fwidth(b));
+        float rim = depth < 0.0 ? exp(depth / (0.4 * rimWidth)) : exp(-depth / rimWidth);
+
+        // Where around the rim this ray passes, turned back into world axes
+        // so the streaks stay put when the camera orbits.
+        vec3 around = normalize(dot(centre, rd) * rd - centre) * mat3(viewMatrix);
+        // The veil hangs deeper in some places than others, in long tendrils.
+        float reach = 0.35 + 1.5 * wallNoise(around * 3.2 + vec3(uPhase * 0.012));
+        float fall = depth / (uVeil * reach);
+        // Fine across the rim, slow along the fall: streaks, not blotches.
+        float coarse = wallNoise(around * 17.0 + vec3(fall * 0.22 - uPhase * 0.035));
+        float fine = wallNoise(around * 61.0 - vec3(fall * 0.5 - uPhase * 0.08));
+        float streaks = coarse * 0.55 + fine * 0.45;
+        streaks *= streaks * streaks * 2.2;
+        float veil = step(0.0, depth) * exp(-fall) * (0.1 + 2.0 * streaks);
+        // The rim itself wavers slowly along its length.
+        float seam = 0.7 + 0.6 * wallNoise(around * 5.0 + vec3(uPhase * 0.03));
+
+        // Cold at the rim; violet, then a dying red, as it falls in.
+        vec3 cold = vec3(0.62, 0.76, 1.0);
+        vec3 violet = vec3(0.34, 0.2, 0.85);
+        vec3 red = vec3(0.5, 0.05, 0.12);
+        vec3 fallen = mix(mix(cold, violet, smoothstep(0.0, 0.7, fall)), red, smoothstep(0.6, 2.4, fall));
+        vec3 col = cold * rim * seam * 2.2 + fallen * veil * 0.5;
         gl_FragColor = vec4(col * uIntensity * (1.0 - uSeen), 1.0);
       }
     `,

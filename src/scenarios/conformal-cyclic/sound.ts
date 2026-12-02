@@ -3,17 +3,21 @@ import { crackle, impact, resonance, rumble, wind } from '../../engine/audio/tex
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { keyframes, smoothstep } from '../../engine/mapping'
 import { BhKind, blackHoles, largestLogMass } from './catalog'
-import { P_CROSS, progressAtLogAge } from './physics'
+import { zoomOctaves } from './director'
+import { P_BANG, P_CROSS, P_LAST, progressAtLogAge } from './physics'
 
-// Serene and existential. Air singing in glassy chords while the stars live,
-// a deep gravitational groan under the black-hole era, and a struck glass
-// bowl for each black hole's final burst (smaller holes are hotter, so they
-// ring higher). After the last, deepest bell there is no matter left to
-// make a sound with, only light: so from here on the tones are pure, a
-// sourceless hum. The rescaling is one slow, impossible rise from low and
-// cold to high and blinding, and the new aeon opens as a vast chord of air
-// over the fireball's roar and crackle. Every continuous layer is a function
-// of progress, so scrubbing sounds right.
+// Serene and existential. Air singing in glassy chords while the stars live
+// (the high glass sinks and thins as distant light is stretched away), a deep
+// gravitational groan under the black-hole era, and a struck glass bowl for
+// each black hole's final burst (smaller holes are hotter, so they ring
+// higher). The last hole is heard alone: one thin note climbing as it
+// shrinks, cut off by the deepest bell, then nothing. With no matter left to
+// make a sound, the tones that come back are pure, a sourceless hum. The
+// rescaling is an endless rise that turns at the same rate as the picture
+// shrinks. It stops dead at the crossover, the white sky hangs in silence,
+// and the new aeon breaks in as a vast chord of air over the fireball's roar
+// while the same endless tone now falls and slows to rest. Every continuous
+// layer is a function of progress, so scrubbing sounds right.
 
 /** Level curve in dB over progress; -60 and below is silent. */
 const level = (points: [number, number][]) => {
@@ -25,21 +29,32 @@ const level = (points: [number, number][]) => {
 }
 
 const padLevel = level([
-  [0, -20], [0.03, -18], [0.2, -19], [0.28, -25], [0.34, -31], [0.45, -36], [0.484, -43], [0.487, -60],
+  [0, -20], [0.03, -18], [0.2, -19], [0.28, -25], [0.34, -31], [0.425, -36], [0.455, -60],
   [0.765, -60], [0.8, -27], [0.9, -24], [0.97, -25], [1, -37],
 ])
 const padCutoff = keyframes([[0, 2600], [0.215, 1100], [0.28, 520], [0.45, 420], [0.765, 600], [0.85, 1800], [1, 1300]])
-const glassLevel = level([[0, -26], [0.215, -29], [0.28, -36], [0.33, -60], [0.77, -60], [0.82, -29], [1, -32]])
+const glassLevel = level([[0, -26], [0.09, -27], [0.17, -40], [0.19, -60], [0.77, -60], [0.82, -29], [1, -32]])
+// Redshift: the high glass falls an octave as the galaxies' light is stretched.
+const glassCents = keyframes([[0.04, 0], [0.17, -1200], [0.2, -1200], [0.76, 0]])
 // Gravity: a low drone under the black-hole era, cut dead at the last burst.
-const droneLevel = level([[0.25, -60], [0.3, -18], [0.45, -16], [0.4845, -15], [0.486, -60]])
-const humLevel = level([[0.488, -60], [0.505, -18], [0.555, -15], [0.6, -21], [0.64, -60]])
-const riseLevel = level([[0.55, -60], [0.575, -24], [0.64, -16], [0.6645, -11], [0.6655, -60]])
-const shepardLevel = level([[0.56, -60], [0.6, -26], [0.66, -17], [0.6645, -15], [0.6655, -60]])
-const hissLevel = level([[0.6, -60], [0.64, -36], [0.6645, -22], [0.6655, -60]])
-const swellLevel = level([[0.6645, -60], [0.672, -10], [0.7, -11], [0.765, -13], [0.86, -15], [0.9, -19], [1, -27]])
+const droneLevel = level([[0.25, -60], [0.3, -18], [0.45, -18], [P_LAST - 0.0005, -14], [P_LAST + 0.001, -60]])
+// The last black hole, alone: a thin note that climbs as the hole shrinks.
+const lastLevel = level([[0.45, -60], [0.462, -32], [P_LAST - 0.0008, -17], [P_LAST + 0.0004, -60]])
+const lastPitch = keyframes([[0.45, 110], [0.47, 165], [P_LAST, 1760]])
+const humLevel = level([[0.518, -60], [0.538, -20], [0.565, -15], [0.6, -21], [0.64, -60]])
+const riseLevel = level([[0.55, -60], [0.575, -24], [0.64, -15], [P_CROSS - 0.0005, -9], [P_CROSS + 0.0004, -60]])
+const shepardLevel = level([
+  [0.515, -60], [0.56, -30], [0.6, -24], [0.66, -13], [P_CROSS - 0.0005, -11], [P_CROSS + 0.0004, -60],
+  [P_BANG - 0.0004, -60], [P_BANG + 0.002, -15], [0.72, -20], [0.765, -60],
+])
+const hissLevel = level([[0.6, -60], [0.64, -34], [P_CROSS - 0.0005, -18], [P_CROSS + 0.0004, -60]])
+// The room itself goes quiet twice: after the last bell, and between the
+// crossover and the bang (no echo of the rise).
+const wetLevel = keyframes([[P_LAST + 0.003, 0.75], [P_LAST + 0.022, 0], [0.516, 0], [0.524, 0.75], [P_CROSS - 0.0005, 0.75], [P_CROSS + 0.0004, 0], [P_BANG - 0.0008, 0], [P_BANG, 0.75]])
+const swellLevel = level([[P_BANG - 0.0004, -60], [P_BANG + 0.006, -8], [0.7, -10], [0.765, -13], [0.86, -15], [0.9, -19], [1, -27]])
 // The swell darkens as the new aeon's light cools (cutoff follows temperature).
-const swellCutoff = keyframes([[P_CROSS, 5000], [0.69, 3400], [0.765, 1200], [0.86, 800], [0.9, 600], [1, 480]])
-const roarLevel = level([[0.6645, -60], [0.667, -10], [0.69, -16], [0.75, -22], [0.775, -60]])
+const swellCutoff = keyframes([[P_BANG, 5000], [0.69, 3400], [0.765, 1200], [0.86, 800], [0.9, 600], [1, 480]])
+const roarLevel = level([[P_BANG - 0.0004, -60], [P_BANG + 0.002, -7], [0.7, -14], [0.75, -22], [0.775, -60]])
 
 /** Nearest note of A minor pentatonic to a frequency. */
 function pentatonic(hz: number) {
@@ -54,7 +69,7 @@ function pentatonic(hz: number) {
 type Chime = { at: number; hz: number; gain: number; decay: number }
 
 // One chime per final burst. Thousands of holes go, so the sparse sound follows
-// a sample of them: every stellar-mass 40th, every galaxy 10th plus the 30
+// a sample of them: every stellar-mass 40th, every galaxy 10th plus the 14
 // heaviest, and every cluster hole. Pitch falls with mass (T ~ 1/M).
 const chimes: Chime[] = (() => {
   const out: Chime[] = []
@@ -62,7 +77,7 @@ const chimes: Chime[] = (() => {
     blackHoles
       .filter((b) => b.kind === BhKind.Galaxy)
       .toSorted((a, b) => b.logMass - a.logMass)
-      .slice(0, 30),
+      .slice(0, 14),
   )
   let stellar = 0
   let galaxy = 0
@@ -73,15 +88,16 @@ const chimes: Chime[] = (() => {
     } else if (b.kind === BhKind.Galaxy) {
       if (galaxy++ % 10 === 0 || heavy.has(b)) {
         const t = (b.logMass - 6) / 3.5
-        out.push({ at, hz: pentatonic(1320 * 2 ** (-2 * t)), gain: 0.07 + 0.1 * t, decay: 3 + 3 * t })
+        out.push({ at, hz: pentatonic(1320 * 2 ** (-2 * t)), gain: 0.05 + 0.07 * t, decay: 3 + 3 * t })
       }
     } else if (b.kind === BhKind.Home) {
-      out.push({ at, hz: 220, gain: 0.3, decay: 9 })
+      out.push({ at, hz: 220, gain: 0.2, decay: 9 })
     } else if (b.logMass === largestLogMass) {
-      // The very last black hole in this patch: 10^100 years.
-      out.push({ at, hz: 55, gain: 0.5, decay: 16 })
+      // The very last black hole in this patch: 10^100 years. A short ring,
+      // so the dark after it is truly silent.
+      out.push({ at, hz: 55, gain: 0.4, decay: 5 })
     } else {
-      out.push({ at, hz: pentatonic(220 * 2 ** (-(b.logMass - 10))), gain: 0.15, decay: 8 })
+      out.push({ at, hz: pentatonic(220 * 2 ** (-(b.logMass - 10))), gain: 0.09, decay: 8 })
     }
   }
   // Collisions in the dissolving galaxy: faint, high glints.
@@ -184,6 +200,12 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
   ground.out.gain.value = 0.5
   ground.out.connect(drone)
 
+  // The last black hole: air whistling through one narrow, climbing gap.
+  const last = bus(0.9)
+  const whine = start(resonance(ctx, [110, 165.4], { q: 160, tilt: -4, drift: 0.6, rate: 0.5 }))
+  whine.out.gain.value = 2
+  whine.out.connect(last)
+
   // Only light: a pure hum with no source, beating slowly between the ears.
   const hum = bus(0.3)
   for (const [hz, side] of [[220, -0.7], [220.35, 0.7], [330, 0]] as const) {
@@ -248,14 +270,20 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
       g(pad.gain, padLevel(p))
       g(padFilter.frequency, padCutoff(p), 0.5)
       g(glass.gain, glassLevel(p))
+      glassAir.tune(glassCents(p), 0.3)
       g(drone.gain, droneLevel(p), 0.04)
+      g(last.gain, lastLevel(p), 0.04)
+      whine.pitch(0, lastPitch(p), 0.1)
+      whine.pitch(1, lastPitch(p) * 1.504, 0.1)
+      g(wet.gain, wetLevel(p), 0.03)
       g(hum.gain, humLevel(p), 0.4)
 
       const t = smoothstep(0.555, P_CROSS, p)
       const f = 55 * 2 ** (5 * t * t)
       riseOscs.forEach((o, i) => g(o.frequency, f * [1, 1.5, 2][i], 0.08))
       g(rise.gain, riseLevel(p), 0.05)
-      const phase = 5 * t
+      // One step per halving of the picture, so eye and ear turn together.
+      const phase = zoomOctaves(p)
       shepVoices.forEach(({ o, g: vg }, i) => {
         const pos = (i + phase) % SHEP
         g(o.frequency, 40 * 2 ** pos, 0.05)
@@ -268,14 +296,14 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
       g(roar.gain, roarLevel(p), 0.1)
 
       for (const c of chimes) if (crossed(prev, p, c.at)) bell(ctx, chimeBus, c)
-      // The crossover: a blinding flash that blooms into the new Big Bang.
-      if (crossed(prev, p, P_CROSS)) impact(ctx, out, { gain: 1.4, pitch: 36, decay: 7, noiseAmount: 0.9, brightness: 7000 })
+      // After the silence of the crossover, the new Big Bang.
+      if (crossed(prev, p, P_BANG)) impact(ctx, out, { gain: 1.8, pitch: 36, decay: 7, noiseAmount: 0.9, brightness: 7000 })
       // Recombination: the fog lifts.
       if (crossed(prev, p, 0.766)) {
         for (const hz of [587.3, 880, 1174.7]) bell(ctx, chimeBus, { hz, gain: 0.07, decay: 7 })
       }
       // Facing the spot the last black hole left: its bell, once more, faint.
-      if (crossed(prev, p, 0.918)) bell(ctx, chimeBus, { ...LAST_CHIME, gain: 0.3 })
+      if (crossed(prev, p, 0.918)) bell(ctx, chimeBus, { ...LAST_CHIME, gain: 0.3, decay: 12 })
       prev = p
     },
     stop() {

@@ -204,10 +204,10 @@ export function Galaxy() {
   useFrame((state) => {
     const years = yearsAt(getProgress())
     material.uniforms.uGyr.value = years / 1e9
-    // Seen from inside the disk the band is a sky full of stars; keep it gentle.
+    // Seen from inside the disk, the band's glow is the sky's job (Sky.tsx): these only add a few stars to it.
     const [x, y, z] = systemPosition(years)
     const inside = 1 - smoothstep(0.05, 3, state.camera.position.distanceTo(tmp.set(x, y, z)))
-    material.uniforms.uOpacity.value = lerp(1.3, 0.45, inside)
+    material.uniforms.uOpacity.value = lerp(1.3, 0.14, inside)
     glow.uniforms.uGyr.value = years / 1e9
     // From inside, the flat glow would be a hard line across the sky.
     glow.uniforms.uGlow.value = 0.5 * (1 - smoothstep(0.1, 0.8, inside))

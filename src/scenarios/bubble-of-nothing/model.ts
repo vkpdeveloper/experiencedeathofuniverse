@@ -54,13 +54,22 @@ export const P = {
   homeZoom: 0.5565,
   home: 0.56,
   toSun: 0.635,
-  sun: 0.7,
-  sunCross: 0.765,
-  earth: 0.83,
-  earthHit: 0.882,
-  earthGone: 0.888,
-  after: 0.892,
+  sun: 0.695,
+  sunCross: 0.735,
+  earth: 0.795,
+  earthHit: 0.865,
+  earthGone: 0.871,
+  // The edge has passed the viewer too: no picture and no sound.
+  dark: 0.875,
+  after: 0.905,
+  // The hole outgrows the view and takes the viewer a second time.
+  engulf: 0.957,
+  end: 0.981,
 } as const
+
+/** Afterwards: the hole's radius on screen in view units, and how far back the camera sits. */
+const AFTER_HOLE = 30
+export const AFTER_CAMERA = 95
 
 // While the edge crosses the web toward us, the view centres this far along
 // the way from us to where it began (keeps the hole near the middle).
@@ -265,9 +274,10 @@ export function createModel(seed: number) {
     // Earth on the Sun's last sliver.
     else if (p < P.earth) tau = lerp(-4, 2.0, (p - P.sunCross) / (P.earth - P.sunCross))
     else if (p < P.earthHit) tau = earthDelay - 10 ** earthLogLeft(p)
-    // Earth's 43 ms crossing is slowed about 15x so it can be seen at all.
-    else if (p < P.earthGone) tau = earthDelay + lerp(-0.5, 0.5, (p - P.earthHit) / (P.earthGone - P.earthHit)) * EARTH_CROSSING
-    else if (p < P.after) tau = earthDelay + lerp(EARTH_CROSSING / 2, 0.1, (p - P.earthGone) / (P.after - P.earthGone))
+    // Earth's 43 ms crossing is slowed about 15x so it can be seen at all. The
+    // edge keeps that pace past Earth until it has reached the viewer as well.
+    else if (p < P.dark) tau = earthDelay + ((p - P.earthHit) / (P.earthGone - P.earthHit) - 0.5) * EARTH_CROSSING
+    else if (p < P.after) tau = earthDelay + 0.1
     else tau = earthDelay + 0.1 + lerp(0, AFTER_SPAN, (p - P.after) / (1 - P.after))
     out.t = tSun + tau
     out.tauSun = tau
@@ -353,10 +363,14 @@ export function createModel(seed: number) {
     else if (p < P.sun) logV = lerp(logKpc, Math.log10(SUN_LEAD / 1.4), smoothstep(P.toSun, P.sun, p))
     else if (p < P.earth) logV = Math.log10(Math.max(sunView, sdF / 1.4))
     else if (p < P.after) logV = Math.log10(earthView)
-    // Afterwards the view starts from a small hole, so the camera (still where
-    // it watched Earth) is outside it, and pulls back to a hole of fixed size
-    // on screen while it eats the rest.
-    else logV = Math.log10(W) - lerp(Math.log10(2), Math.log10(30), smoothstep(P.after, P.after + 0.02, p))
+    // Afterwards the view pulls back to a hole of fixed size on screen while
+    // it eats the rest. At the very end the hole swells until its edge
+    // reaches the camera.
+    else {
+      const swell = clamp((p - P.engulf) / (P.end - P.engulf))
+      const hole = lerp(Math.log10(12), Math.log10(AFTER_HOLE), smoothstep(P.after, P.after + 0.03, p))
+      logV = Math.log10(W) - hole - Math.log10(AFTER_CAMERA / AFTER_HOLE) * swell * swell
+    }
 
     out.V = 10 ** logV
     out.a = a

@@ -8,7 +8,7 @@ import type { Scenario } from '../../engine/types'
 import { createDeepFieldMaterial, DeepField } from '../../engine/universe/DeepField'
 import { useShots, type Shot } from '../../engine/useShots'
 import { BlackHoles } from './BlackHoles'
-import { galaxies, heroDir, lastSpotDir, ringFamilies, skySpots } from './catalog'
+import { galaxies, heroDir, lastHole, lastSpotDir, ringFamilies, skySpots } from './catalog'
 import { frame, updateFrame } from './director'
 import { HomeGalaxy } from './HomeGalaxy'
 import { AGE_NOW_YEARS, logAgeAt, newLogSecondsAt, P_CROSS, P_NO_CLOCK } from './physics'
@@ -32,6 +32,14 @@ const [hx, hy, hz] = heroDir
 const heroDistance = ringFamilies[0]?.distance ?? 0
 const hero: [number, number, number] = [hx * heroDistance, hy * heroDistance, hz * heroDistance]
 const nearHero = ([x, y, z]: readonly number[]): [number, number, number] => [hero[0] + x, hero[1] + y, hero[2] + z]
+// Where the camera waits by the last black hole: on the side facing the
+// centre and a little above, looking outward so little else is behind it.
+const [lx, ly, lz] = lastHole.position
+const lastDistance = Math.hypot(lx, ly, lz)
+const beside = (distance: number): [number, number, number] => {
+  const k = 1 - (0.94 * distance) / lastDistance
+  return [lx * k, ly * k + 0.34 * distance, lz * k]
+}
 const tour = [...ringFamilies.slice(1, 3).map((f) => f.dir), ...skySpots.slice(1, 3).map((s) => s.dir)]
 const SHOTS: Shot[] = [
   // Open close on the living disc, then pull back to show the deep field.
@@ -46,8 +54,10 @@ const SHOTS: Shot[] = [
   { at: 0.272, target: [0, 0, 0], position: [230, 140, 330], ...MAP_VIEW },
   { at: 0.31, target: hero, position: nearHero([125, 75, 175]), ...MAP_VIEW },
   { at: 0.375, target: hero, position: nearHero([-115, 65, 170]), ...MAP_VIEW },
-  { at: 0.44, target: hero, position: nearHero([-180, -35, 100]), ...MAP_VIEW },
-  // Behind us, looking through the centre toward the shells that become rings.
+  // Out to the largest black hole, then slowly closer while it shrinks.
+  { at: 0.432, target: lastHole.position, position: beside(46), ...MAP_VIEW },
+  { at: 0.458, target: lastHole.position, position: beside(27), ...MAP_VIEW },
+  // In the dark: behind us, looking through the centre toward the shells that become rings.
   { at: 0.495, target: [0, 0, 0], position: [-hx * 260, -hy * 260, -hz * 260], ...MAP_VIEW },
   lookAt(0.545, heroDir),
   // The next sky: drift between ring families and Hawking points.
@@ -61,7 +71,7 @@ const SHOTS: Shot[] = [
  * rings off screen, so it is stopped there except for a gentle drift while
  * touring the next sky.
  */
-const driftSpeed = (p: number) => (p < 0.545 ? 0.25 : p > 0.79 && p < 0.9 ? 0.07 : 0)
+const driftSpeed = (p: number) => (p < 0.432 ? 0.25 : p < 0.545 ? 0.1 : p > 0.79 && p < 0.9 ? 0.07 : 0)
 function Drift() {
   const controls = useThree((s) => s.controls)
   useFrame(() => {
@@ -152,7 +162,7 @@ const scenario: Scenario = {
   clock,
   sound,
   Scene,
-  preview: { from: 0.615, to: 0.67 },
+  preview: { from: 0.6, to: 0.655 },
 }
 
 export default scenario

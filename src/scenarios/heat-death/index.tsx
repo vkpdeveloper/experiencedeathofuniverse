@@ -1,6 +1,6 @@
 import { formatLog10Years, formatYears } from '../../engine/physics/format'
 import type { Scenario } from '../../engine/types'
-import { etaAt, yearsAt } from './model'
+import { at, DURATION, etaAt, yearsAt } from './model'
 import { Scene } from './Scene'
 import { sound } from './sound'
 
@@ -19,22 +19,22 @@ function clock(p: number) {
 // are hotter than empty space at 2e-30 K, and an 8e9 Msun hole lasts ~10^97 yr
 // (Page 1976).
 const scenario: Scenario = {
-  durationSeconds: 105,
+  durationSeconds: DURATION,
   chapters: [
     { at: 0, title: 'Today', fact: 'Every star in this sky will die.' },
-    { at: 0.07, title: 'Collision', fact: 'Galaxies collide, but their stars almost never touch.' },
-    { at: 0.2, title: 'Alone', fact: 'Future astronomers will never see another galaxy.' },
-    { at: 0.34, title: 'The last generation', fact: 'Red dwarfs can shine for 10 trillion years.' },
-    { at: 0.45, title: 'Lights out', fact: 'The last star dies in 100 trillion years.' },
-    { at: 0.55, title: 'The galaxy dissolves', fact: '90% of dead stars get flung into space.' },
-    { at: 0.67, title: 'Matter decays', fact: 'By 10⁴⁰ years, every atom may be gone.' },
-    { at: 0.75, title: 'Black holes', fact: 'Black holes are now the warmest things left.' },
-    { at: 0.885, title: 'The last light', fact: 'The last black hole lasts 10⁹⁷ years.' },
-    { at: 0.95, title: 'Forever', fact: 'Nothing will ever happen again.' },
+    { at: at(7), title: 'Collision', fact: 'Galaxies collide, but their stars almost never touch.' },
+    { at: at(24), title: 'Alone', fact: 'Future astronomers will never see another galaxy.' },
+    { at: at(36), title: 'The last generation', fact: 'Red dwarfs can shine for 10 trillion years.' },
+    { at: at(46), title: 'Lights out', fact: 'The last star dies in 100 trillion years.' },
+    { at: at(59.5), title: 'The galaxy dissolves', fact: '90% of dead stars get flung into space.' },
+    { at: at(74.5), title: 'Matter decays', fact: 'By 10⁴⁰ years, every atom may be gone.' },
+    { at: at(83), title: 'Black holes', fact: 'Black holes are now the warmest things left.' },
+    { at: at(94.5), title: 'The last light', fact: 'The last black hole lasts 10⁹⁷ years.' },
+    { at: at(106.5), title: 'Forever', fact: 'Nothing will ever happen again.' },
   ],
   clock,
   sound,
-  preview: { from: 0.166, to: 0.184 },
+  preview: { from: at(18.6), to: at(21) },
   Scene,
 }
 

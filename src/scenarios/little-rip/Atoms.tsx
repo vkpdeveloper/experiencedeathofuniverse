@@ -25,7 +25,7 @@ import {
 
 export const ATOMS_WINDOW = [0.628, 0.645, 0.762, 0.776] as const
 
-const PER_ELECTRON = 7000
+const PER_ELECTRON = 11000
 const H2_CENTER = new Vector3(-3.4, 0.9, -1.8)
 /** Half the H2 bond length (0.74 angstrom = 1.40 Bohr radii). */
 const HALF_BOND = 0.7
@@ -122,7 +122,7 @@ function createElectronMaterial() {
         float r2 = dot(d, d);
         if (r2 > 1.0) discard;
         // Electrons have no colour of their own; a cool neutral reads as "charge cloud".
-        gl_FragColor = vec4(vec3(0.42, 0.6, 1.0) * 0.16 * vLight * exp(-r2 * 3.0) * uOpacity, 1.0);
+        gl_FragColor = vec4(vec3(0.42, 0.6, 1.0) * 0.11 * vLight * exp(-r2 * 3.0) * uOpacity, 1.0);
       }
     `,
     transparent: true,

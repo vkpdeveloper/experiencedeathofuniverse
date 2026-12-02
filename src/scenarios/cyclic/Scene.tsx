@@ -1,6 +1,6 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
-import { BufferAttribute, BufferGeometry, Color, type Group, PlaneGeometry, type Points } from 'three'
+import { BufferAttribute, BufferGeometry, Color, type Group, type Mesh, PlaneGeometry, type Points, type Vector3 } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed } from '../../engine/random'
@@ -11,8 +11,16 @@ import { createDeepFieldMaterial, DeepField } from '../../engine/universe/DeepFi
 import { makeSpiralGalaxy } from '../../engine/universe/makeGalaxy'
 import { StarCloudPoints } from '../../engine/universe/StarCloudPoints'
 import { type Shot, useShots } from '../../engine/useShots'
+import { clamp } from '../../engine/mapping'
 import { lookAt, type Look } from './model'
-import { type BraneUniforms, createBraneMaterial, createDotMaterial, createTintedStarMaterial } from './shaders'
+import {
+  type BraneUniforms,
+  createBraneMaterial,
+  createDotMaterial,
+  createFlashMaterial,
+  createTintedStarMaterial,
+  type DotUniforms,
+} from './shaders'
 
 // The 3D universes are drawn enlarged (in Mpc times these factors) so each
 // sits at the same screen scale as the branes. Camera glides between shots
@@ -21,31 +29,44 @@ const OLD_SCALE = 10_000
 const NEW_SCALE = 100
 const scaled = (k: number, [x, y, z]: [number, number, number]): [number, number, number] => [x * k, y * k, z * k]
 
-const BRANE_VIEW: Shot = { at: 0.2, target: [0, -10, 0], position: [190, 125, 258], minDistance: 20, maxDistance: 900 }
+// The brane view is seen from inside the gap: our universe is the floor
+// (y = 0), the other one the ceiling (y = gap). Through the slow approach the
+// camera holds its height, so the ceiling is seen coming down. Once it is
+// close the camera keeps its relative place between the sheets instead (see
+// the ride in Scene); heights from there on are for the gap at the end of
+// each glide.
+const GAP_VIEW = { minDistance: 20, maxDistance: 600 }
 
 const SHOTS: Shot[] = [
   // Today: close on our home galaxy, a Milky Way-like spiral.
   { at: 0, target: [0, 0, 0], position: scaled(OLD_SCALE, [0.011, 0.0085, 0.017]), minDistance: 40, maxDistance: 4e6 },
   // Swing over the disc while the other galaxies drift away.
-  { at: 0.07, target: [0, 0, 0], position: scaled(OLD_SCALE, [-0.006, 0.014, 0.019]), minDistance: 40, maxDistance: 4e6 },
-  BRANE_VIEW,
-  // Expansion stops: come closer to watch the gap close and the folds iron out.
-  { at: 0.36, target: [0, -6, 0], position: [175, 95, 235], minDistance: 20, maxDistance: 900 },
-  // Ripples and the collision, from above so both sheets fill a phone screen.
-  { at: 0.48, target: [-20, -4, -25], position: [118, 118, 160], minDistance: 15, maxDistance: 900 },
-  // The fireball cools: step back to see both sheets fly apart.
-  { at: 0.6, target: [0, -8, 0], position: [185, 150, 250], minDistance: 20, maxDistance: 900 },
-  // Into the new universe's gas web as the sheets' last light fades.
-  { at: 0.71, target: [0, 0, 0], position: scaled(NEW_SCALE, [2.2, 1.0, 3.8]), minDistance: 0.4, maxDistance: 40_000 },
+  { at: 0.06, target: [0, 0, 0], position: scaled(OLD_SCALE, [-0.006, 0.014, 0.019]), minDistance: 40, maxDistance: 4e6 },
+  // Far, far out: the galaxy shrinks to a glint on a sheet that has no edge.
+  { at: 0.145, target: [0, 8, 0], position: [70, 30, 190], ...GAP_VIEW },
+  // Look up. The other universe hangs over all of ours.
+  { at: 0.185, target: [0, 92, 0], position: [40, 26, 190], ...GAP_VIEW },
+  // Level with the horizon: two worlds, and the dark between them.
+  { at: 0.245, target: [0, 40, 0], position: [150, 32, 130], ...GAP_VIEW },
+  // Dark energy turns, and the ceiling starts to come down.
+  { at: 0.31, target: [0, 34, 0], position: [-80, 30, 170], ...GAP_VIEW },
+  // The squeeze: lower, and closer to what is left of home.
+  { at: 0.385, target: [0, 20, 0], position: [-135, 19, 105], ...GAP_VIEW },
+  // Ripples and the collision. The sheets close on the camera.
+  { at: 0.455, target: [0, 10.5, 0], position: [-60, 9, 100], ...GAP_VIEW },
+  // The fireball cools as the sheets fly apart.
+  { at: 0.6, target: [0, 15, 0], position: [85, 14, 125], ...GAP_VIEW },
+  // Down into the new universe's gas web as the sheets' last light fades.
+  { at: 0.71, target: [0, 0, 0], position: scaled(NEW_SCALE, [2.2, 0.5, 3.8]), minDistance: 0.4, maxDistance: 40_000 },
   { at: 0.8, target: [0, 0, 0], position: scaled(NEW_SCALE, [0.017, 0.01, 0.029]), minDistance: 0.4, maxDistance: 40_000 },
   // Ease back out in two steps, so the galaxy never vanishes in one jump.
   { at: 0.855, target: [0, 0, 0], position: scaled(NEW_SCALE, [0.03, 0.02, 0.05]), minDistance: 0.4, maxDistance: 40_000 },
-  // Again and again: the cycle seen from far outside.
-  { at: 0.88, target: [0, -4, 0], position: [175, 120, 240], minDistance: 20, maxDistance: 900 },
+  // Again and again, from inside the gap.
+  { at: 0.88, target: [0, 34, 0], position: [60, 27, 180], ...GAP_VIEW },
 ]
 
 const WEB_RADIUS = 260
-const SHEET_GEOMETRY_SIZE = 640
+const SHEET_RADIUS = 7000
 const REF_TEMPERATURE = 5200
 /** Deep-field galaxies are faint sprites; lift them like a long exposure. */
 const FIELD_GAIN = 3
@@ -54,7 +75,42 @@ const FIELD_GAIN = 3
 const SPIN = 2.4
 const GAS_TEMPERATURE = 1500
 const GAS_GAIN = 0.1
+/** How bright the white-out is at the instant of collision (well past white, so it blooms). */
+const FLASH_GAIN = 7
 const scratch = new Color()
+
+/** The part of drei's OrbitControls the ride needs. */
+type Controls = { target: Vector3 }
+
+/**
+ * A disc that reaches the horizon: rings packed tightly around the centre,
+ * where the camera is, and growing exponentially further out.
+ */
+function makeSheetGeometry() {
+  const rings = 170
+  const segments = 200
+  const growth = 4.5
+  const position = new Float32Array((rings + 1) * segments * 3)
+  for (let i = 0; i <= rings; i++) {
+    const r = (SHEET_RADIUS * Math.expm1((growth * i) / rings)) / Math.expm1(growth)
+    for (let j = 0; j < segments; j++) {
+      const angle = (j / segments) * Math.PI * 2
+      position.set([r * Math.cos(angle), 0, r * Math.sin(angle)], (i * segments + j) * 3)
+    }
+  }
+  const index: number[] = []
+  for (let i = 0; i < rings; i++) {
+    for (let j = 0; j < segments; j++) {
+      const a = i * segments + j
+      const b = i * segments + ((j + 1) % segments)
+      index.push(a, a + segments, b, b, a + segments, b + segments)
+    }
+  }
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(position, 3))
+  g.setIndex(index)
+  return g
+}
 
 /** Colour ratio of a blackbody against a reference, so the reference is white. */
 function tintFor(target: Color, tKelvin: number, gain: number) {
@@ -77,7 +133,24 @@ function applyBrane(u: BraneUniforms, look: Look, y: number, seedOff: [number, n
   u.uMottle.value = look.mottle
   u.uCharge.value = look.charge
   u.uRippleShow.value = look.rippleShow
-  u.uDrift.value = look.p * 9
+  u.uShimmer.value = look.shimmer
+  u.uIgnite.value = look.ignite
+  u.uRings.value = look.rings
+  u.uDrift.value = look.drift
+}
+
+function applyDots(d: DotUniforms, brane: BraneUniforms, look: Look, shift: [number, number], dpr: number, height: number) {
+  d.uY.value = brane.uY.value
+  d.uScale.value = look.dotScale
+  d.uShift.value.set(look.m.cycle * 97.3 + shift[0], look.m.cycle * 61.1 + shift[1])
+  d.uBright.value = look.dotBright
+  d.uViewportHeight.value = height * dpr
+  d.uPixelRatio.value = dpr
+  d.uWrinkle.value = look.wrinkle
+  d.uWrinkleScale.value = look.wrinkleScale
+  d.uRipple.value = look.ripple
+  d.uRippleScale.value = look.rippleScale
+  d.uSeedOff.value.copy(brane.uSeedOff.value)
 }
 
 /** A 3D universe: one home spiral and the cosmic web around it, drawn `scale` times enlarged. */
@@ -122,13 +195,13 @@ function useBraneGalaxies() {
     const home = new Float32Array(n)
     const position = new Float32Array(n * 3)
     home[0] = 1
-    size[0] = 4.5
-    bright[0] = 2.2
+    size[0] = 3.2
+    bright[0] = 2.4
     for (let i = 0; i < web.count; i++) {
       comoving[(i + 1) * 2] = web.offsets[i * 3]
       comoving[(i + 1) * 2 + 1] = web.offsets[i * 3 + 2]
-      size[i + 1] = 1.7 * Math.exp(rng.normal() * 0.35)
-      bright[i + 1] = 0.9 * web.brightness[i]
+      size[i + 1] = 1.1 * Math.exp(rng.normal() * 0.35)
+      bright[i + 1] = 1.1 * web.brightness[i]
     }
     const g = new BufferGeometry()
     g.setAttribute('position', new BufferAttribute(position, 3))
@@ -142,18 +215,19 @@ function useBraneGalaxies() {
 
 export function Scene() {
   useShots(SHOTS, 2.6)
+  const camera = useThree((s) => s.camera)
+  const controls = useThree((s) => s.controls) as Controls | null
 
   const old = useUniverse('cycle-ours', 8, OLD_SCALE)
   const next = useUniverse('cycle-next', 4, NEW_SCALE)
 
-  const sheet = useMemo(() => {
-    const g = new PlaneGeometry(SHEET_GEOMETRY_SIZE, SHEET_GEOMETRY_SIZE, 220, 220)
-    g.rotateX(-Math.PI / 2)
-    return g
-  }, [])
-  const ours = useMemo(() => createBraneMaterial(new Color(0.42, 0.56, 0.95)), [])
-  const hidden = useMemo(() => createBraneMaterial(new Color(0.62, 0.55, 0.92)), [])
+  const sheet = useMemo(() => makeSheetGeometry(), [])
+  const screen = useMemo(() => new PlaneGeometry(2, 2), [])
+  const ours = useMemo(() => createBraneMaterial(new Color(0.4, 0.56, 0.98)), [])
+  const hidden = useMemo(() => createBraneMaterial(new Color(0.66, 0.54, 0.95)), [])
   const dots = useMemo(() => createDotMaterial(WEB_RADIUS), [])
+  const hiddenDots = useMemo(() => createDotMaterial(WEB_RADIUS), [])
+  const flash = useMemo(() => createFlashMaterial(), [])
   const dotGeometry = useBraneGalaxies()
   const seedOff = useMemo(() => {
     const rng = createRng(deriveSeed(sessionSeed, 'wrinkles'))
@@ -163,53 +237,96 @@ export function Scene() {
   useEffect(
     () => () => {
       sheet.dispose()
+      screen.dispose()
       ours.material.dispose()
       hidden.material.dispose()
       dots.material.dispose()
+      hiddenDots.material.dispose()
+      flash.dispose()
       dotGeometry.dispose()
     },
-    [sheet, ours, hidden, dots, dotGeometry],
+    [sheet, screen, ours, hidden, dots, hiddenDots, flash, dotGeometry],
   )
 
   const oldGroup = useRef<Group>(null)
   const newGroup = useRef<Group>(null)
   const braneGroup = useRef<Group>(null)
+  const hiddenGroup = useRef<Group>(null)
   const dotPoints = useRef<Points>(null)
+  const flashMesh = useRef<Mesh>(null)
   const oldSpin = useRef<Group>(null)
   const newSpin = useRef<Group>(null)
+  // Where the camera and its target sit in the gap, as fractions of it.
+  const ride = useRef({ gap: 0, camera: 0.3, target: 0.35 })
 
   useFrame((state) => {
     const look = lookAt(getProgress())
-    const half = look.gap / 2
+    const { gap } = look
 
-    // Branes. Ours is below, the hidden one above, along the fifth dimension.
+    // Close to the collision the camera keeps its relative height while the
+    // sheets close, so they close on the viewer and never pass through. The
+    // fraction is read back each frame (orbiting and glides change it), except
+    // when the gap is too thin to measure against.
+    const r = ride.current
+    if (look.between && controls) {
+      if (look.ride) {
+        if (r.gap > 0.5) {
+          r.camera = clamp(camera.position.y / r.gap, 0.06, 0.94)
+          r.target = clamp(controls.target.y / r.gap, 0, 1)
+        } else if (r.gap === 0) {
+          // Joining the ride (or landing here from a seek): start from a sane place in the gap.
+          r.camera = clamp(camera.position.y / Math.max(gap, 0.5), 0.2, 0.45)
+          r.target = clamp(controls.target.y / Math.max(gap, 0.5), 0.2, 0.5)
+        }
+        camera.position.y = r.camera * gap
+        controls.target.y = r.target * gap
+        r.gap = gap
+      } else {
+        camera.position.y = clamp(camera.position.y, 0.06 * gap, 0.94 * gap)
+        r.gap = 0
+      }
+      camera.lookAt(controls.target)
+    } else {
+      r.gap = 0
+    }
+
+    // Branes. Ours is the floor, the hidden one hangs above it along the fifth dimension.
     if (braneGroup.current) braneGroup.current.visible = look.sheets > 0.002
-    applyBrane(ours.uniforms, look, -half, seedOff)
-    applyBrane(hidden.uniforms, look, half, [seedOff[0] + 51, seedOff[1] + 37])
+    if (hiddenGroup.current) hiddenGroup.current.visible = look.hidden > 0.002
+    applyBrane(ours.uniforms, look, 0, seedOff)
+    applyBrane(hidden.uniforms, look, gap, [seedOff[0] + 51, seedOff[1] + 37])
+    hidden.uniforms.uOpacity.value = look.sheets * look.hidden
 
+    const dpr = state.viewport.dpr
     const d = dots.uniforms
-    d.uY.value = -half
-    d.uScale.value = look.dotScale
-    d.uShift.value.set(look.m.cycle * 97.3, look.m.cycle * 61.1)
-    d.uBright.value = look.dotBright
+    applyDots(d, ours.uniforms, look, [0, 0], dpr, state.size.height)
     d.uHomeBright.value = look.homeBright
     tintFor(d.uTint.value, look.dotTemperature, 1)
-    d.uViewportHeight.value = state.size.height * state.viewport.dpr
-    d.uPixelRatio.value = state.viewport.dpr
-    d.uWrinkle.value = look.wrinkle
-    d.uWrinkleScale.value = look.wrinkleScale
-    d.uRipple.value = look.ripple
-    d.uRippleScale.value = look.rippleScale
-    d.uSeedOff.value.copy(ours.uniforms.uSeedOff.value)
     d.uOpacity.value = look.sheets
-    if (dotPoints.current) dotPoints.current.visible = look.sheets > 0.002 && Math.max(look.dotBright, look.homeBright) > 0.002
+    if (dotPoints.current) dotPoints.current.visible = Math.max(look.dotBright, look.homeBright) > 0.002
+    // The other universe has galaxies of its own, and no home of ours.
+    const h = hiddenDots.uniforms
+    applyDots(h, hidden.uniforms, look, [131, 77], dpr, state.size.height)
+    h.uLift.value = -0.4
+    h.uHomeBright.value = 0
+    tintFor(h.uTint.value, look.dotTemperature * 1.25, 0.8)
+    h.uOpacity.value = look.sheets * look.hidden
 
-    // Today's universe, emptying out as dark energy stretches it.
-    if (oldGroup.current) oldGroup.current.visible = look.oldUniverse > 0.002
+    const white = FLASH_GAIN * look.flash * look.sheets
+    if (flashMesh.current) flashMesh.current.visible = white > 0.003
+    flash.uniforms.uColor.value.setRGB(...look.glowColor).multiplyScalar(white)
+
+    // Today's universe, emptying out as dark energy stretches it. As the view
+    // pulls far out, the home galaxy shrinks to a glint on our sheet.
+    if (oldGroup.current) {
+      oldGroup.current.visible = look.oldUniverse > 0.002
+      oldGroup.current.scale.setScalar(OLD_SCALE * look.oldShrink)
+    }
     old.field.uniforms.uExpansion.value = Math.min(look.oldScale, 1e5)
     old.field.uniforms.uOpacity.value = look.oldUniverse
     tintFor(old.field.uniforms.uTint.value, look.dotTemperature, FIELD_GAIN * look.dotBright)
     old.stars.uniforms.uOpacity.value = look.oldUniverse
+    old.stars.uniforms.uSizeScale.value = 1.8 * OLD_SCALE * look.oldShrink
     tintFor(old.stars.uniforms.uTint.value, look.dotTemperature, look.homeBright)
     if (oldSpin.current) oldSpin.current.rotation.y = -SPIN * look.p
 
@@ -247,8 +364,12 @@ export function Scene() {
       </group>
       <group ref={braneGroup}>
         <mesh geometry={sheet} material={ours.material} frustumCulled={false} />
-        <mesh geometry={sheet} material={hidden.material} frustumCulled={false} />
         <points ref={dotPoints} geometry={dotGeometry} material={dots.material} frustumCulled={false} />
+        <group ref={hiddenGroup}>
+          <mesh geometry={sheet} material={hidden.material} frustumCulled={false} />
+          <points geometry={dotGeometry} material={hiddenDots.material} frustumCulled={false} />
+        </group>
+        <mesh ref={flashMesh} geometry={screen} material={flash} frustumCulled={false} renderOrder={1} />
       </group>
       <CinematicEffects bloom={0.9} bloomThreshold={0.16} />
     </>

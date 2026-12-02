@@ -2,20 +2,62 @@ import { crossed, db, filter, gain, glide, noiseBuffer, oscillator, reverb, type
 import { resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { smoothstep } from '../../engine/mapping'
-import { P } from './model'
+import { lastViewProgress, P } from './model'
 
-// The arc: a warm, peaceful chord of air, breathing like wind across open
-// pipes, that makes you relax; one wrong, distant glass note when the bubble
-// forms; a low, surging ground rumble with a beating undercurrent while it
-// spreads (loudest in the god's-eye view, where a high glass cluster sings);
-// the calm back for Earth's countdown, swelling a little in the last second;
-// then, at the wall, absolute digital silence, instantly. After a short
-// silent beat, a cold, distant drone for the far view.
+// The arc: a warm, peaceful chord of air that makes you relax; one wrong,
+// distant glass note when the bubble forms, after which the chord never quite
+// comes back in tune; a low, surging ground rumble with a beating undercurrent
+// while it spreads (loudest in the god's-eye view, where a glass cluster
+// sings); then the calm again for Earth, with a real dawn chorus. In the last
+// second the film's clock slows a millionfold, and the birds slow with it,
+// sinking into long low moans. At the wall: absolute digital silence, at once,
+// for more than four seconds. Then a cold drone for the last view, with the
+// rumble closing in under it, and the same cut again. Nothing after it.
 
 // D major add9, spread wide: D2, A2, F#3, E4, A4.
 const PAD = [73.42, 110, 185, 329.63, 440]
 // The wrong tone: E-flat 6 against the D chord, a semitone off.
 const WRONG = 1244.5
+
+/**
+ * A looping recording whose speed can be bent (the engine's `recording` keeps
+ * its source to itself). Silent until loaded, and for good if loading fails.
+ */
+function tape(ctx: BaseAudioContext, path: string) {
+  const out = gain(ctx)
+  let src: AudioBufferSourceNode | undefined
+  let stopped = false
+  let speed = 1
+  const ready = fetch(`${import.meta.env.BASE_URL}${path}`)
+    .then((res) => res.arrayBuffer())
+    .then((data) => ctx.decodeAudioData(data))
+    .then(
+      (buffer) => {
+        if (stopped) return
+        src = ctx.createBufferSource()
+        src.buffer = buffer
+        src.loop = true
+        src.playbackRate.value = speed
+        src.connect(out)
+        src.start()
+      },
+      () => {
+        // No recording: this layer stays silent.
+      },
+    )
+  return {
+    out,
+    ready,
+    rate: (value: number) => {
+      speed = value
+      if (src) glide(ctx, src.playbackRate, value, 0.15)
+    },
+    stop: () => {
+      stopped = true
+      src?.stop()
+    },
+  }
+}
 
 export const sound: SoundtrackFactory = (ctx, out) => {
   const parts: Stoppable[] = []
@@ -24,12 +66,14 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     return part
   }
 
-  // Everything ends in one kill switch, after the reverb, so tails die too.
+  // Everything ends in two kill switches, one of them after the reverb, so
+  // tails die too. The reverb's stays shut a little longer after the first
+  // silence, until the tail of the world that just ended has run out.
   const kill = gain(ctx, 1)
   kill.connect(out)
   const space = reverb(ctx, 7, 2.6)
-  const wet = gain(ctx, 0.55)
-  space.connect(wet).connect(kill)
+  const wetKill = gain(ctx, 0.55)
+  space.connect(wetKill).connect(out)
   const bus = gain(ctx, 1)
   bus.connect(kill)
   bus.connect(space)
@@ -50,9 +94,16 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   const air = keep(wind(ctx, 700, { whistle: 0.3, gusts: 0.5 }))
   air.out.connect(bus)
 
+  // Life: a dawn chorus in Shipton Gorge, Dorset, recorded 2 April 2008 by
+  // Silas S. Brown and released into the public domain (30 s of it, filtered
+  // to the birds): https://commons.wikimedia.org/wiki/File:Dawnchorus-uk.ogg
+  const birds = keep(tape(ctx, 'sounds/vacuum-decay-dawn-chorus.mp3'))
+  const birdTone = filter(ctx, 'lowpass', 9000, 0.5)
+  birds.out.connect(birdTone).connect(bus)
+
   // Undercurrent: a deep surging rumble, two low resonances a fraction of a
   // hertz apart that beat slowly, a sub sine, and a dissonant high glass
-  // cluster for the god's-eye view.
+  // cluster for the views that show where the wall really is.
   const underFilter = filter(ctx, 'lowpass', 120, 2)
   const under = gain(ctx)
   underFilter.connect(under).connect(bus)
@@ -69,7 +120,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   glassCluster.out.gain.value = 1
   glassCluster.out.connect(cluster)
 
-  // Cold drone for the far view: a bare low fifth and glassy partials sung by
+  // Cold drone for the last view: a bare low fifth and glassy partials sung by
   // thin air, over a faint pure root and high, thin wind.
   const cold = gain(ctx)
   cold.connect(bus)
@@ -82,20 +133,30 @@ export const sound: SoundtrackFactory = (ctx, out) => {
 
   let prev = 0
   let silent: boolean | undefined
+  let wetSilent: boolean | undefined
+
+  /** Opens or shuts a kill switch on the spot: no ramp, no click to soften it. */
+  function cut(node: GainNode, open: number) {
+    node.gain.cancelScheduledValues(ctx.currentTime)
+    node.gain.setValueAtTime(open, ctx.currentTime)
+  }
 
   /** The single wrong note: struck glass with a slow bloom, far away in the reverb. */
   function wrongTone() {
     const t = ctx.currentTime
     const env = gain(ctx)
     env.gain.setValueAtTime(0, t)
-    env.gain.linearRampToValueAtTime(db(-20), t + 0.04)
-    env.gain.exponentialRampToValueAtTime(1e-4, t + 7)
+    env.gain.linearRampToValueAtTime(db(-18), t + 0.04)
+    env.gain.exponentialRampToValueAtTime(1e-4, t + 9)
     env.connect(space)
     env.connect(gain(ctx, 0.25)).connect(kill)
     // Glass partials, the high ones dying first, and the faint tick of the strike.
-    for (const [ratio, level, life] of [[1, 1, 7], [2.76, 0.18, 3.5], [5.4, 0.06, 1.6]] as const) {
+    for (const [ratio, level, life] of [[1, 1, 9], [2.76, 0.18, 4], [5.4, 0.06, 1.6]] as const) {
       const o = ctx.createOscillator()
       o.frequency.value = WRONG * ratio
+      // It sags a few cents as it rings, like something giving way.
+      o.detune.setValueAtTime(0, t + 1.5)
+      o.detune.linearRampToValueAtTime(-22, t + life)
       const g = gain(ctx)
       g.gain.setValueAtTime(level, t)
       g.gain.exponentialRampToValueAtTime(1e-4, t + life)
@@ -115,13 +176,19 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   }
 
   return {
+    ready: birds.ready,
     update(p) {
-      // Silence is the event: the instant the wall arrives, everything stops.
-      const nowSilent = p >= P.arrive && p < P.far
+      // Silence is the event: the instant a wall arrives, everything stops.
+      const nowSilent = (p >= P.arrive && p < P.far) || p >= P.engulf
       if (nowSilent !== silent) {
         silent = nowSilent
-        kill.gain.cancelScheduledValues(ctx.currentTime)
-        kill.gain.setValueAtTime(nowSilent ? 0 : 1, ctx.currentTime)
+        cut(kill, nowSilent ? 0 : 1)
+      }
+      // 0.025 of the timeline is 2.6 s: with the silence, as long as the reverb.
+      const nowWetSilent = (p >= P.arrive && p < P.far + 0.025) || p >= P.engulf
+      if (nowWetSilent !== wetSilent) {
+        wetSilent = nowWetSilent
+        cut(wetKill, nowWetSilent ? 0 : 0.55)
       }
 
       const calm = p < P.arrive ? 1 : 0
@@ -129,19 +196,35 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       const unease = smoothstep(P.nucleate, 0.3, p) * (1 - smoothstep(P.seenStart, P.seenEnd + 0.02, p))
       const fadeIn = smoothstep(0, 0.02, p)
       const lastSwell = smoothstep(P.lastSecond, P.arrive, p)
-      glide(ctx, pad.gain, calm * fadeIn * (1 - 0.75 * unease) * db(-20 + 4 * lastSwell), 0.6)
-      glide(ctx, padFilter.frequency, 700 + 900 * lastSwell - 300 * unease, 0.6)
+      glide(ctx, pad.gain, calm * fadeIn * (1 - 0.75 * unease) * db(-20 + 5 * lastSwell), 0.6)
+      glide(ctx, padFilter.frequency, 700 + 1100 * lastSwell - 300 * unease, 0.6)
       glide(ctx, air.out.gain, calm * fadeIn * db(-33 + 4 * unease), 0.6)
+      // From the wrong note on, the chord hangs a little flat, and never
+      // fully recovers: 14 cents under by the time the wall is at the door.
+      const sour = smoothstep(P.nucleate, P.nucleate + 0.04, p)
+      padAir.tune(-26 * sour * (0.55 + 0.45 * unease), 4)
+
+      // Birdsong from the cut to Earth. In the last second the film's clock
+      // slows without limit; the tape slows with it, to an eighth of its
+      // speed, three octaves down.
+      const onEarth = p >= P.earth && p < P.arrive ? 1 : 0
+      const slow = smoothstep(P.lastSecond, P.arrive - 0.004, p)
+      birds.rate(2 ** (-3 * slow))
+      glide(ctx, birds.out.gain, onEarth * smoothstep(P.earth, P.earth + 0.03, p) * db(-14 + 6 * slow), 0.25)
+      glide(ctx, birdTone.frequency, 9000 - 6500 * slow, 0.25)
 
       const godsEye = smoothstep(P.sweepEnd - 0.02, P.sweepEnd + 0.04, p) * (1 - smoothstep(P.seenStart, P.seenEnd, p))
-      glide(ctx, under.gain, unease * db(-17 + 4 * godsEye), 0.8)
-      glide(ctx, underFilter.frequency, 90 + 260 * unease + 300 * godsEye, 0.8)
-      glide(ctx, cluster.gain, godsEye * db(-36), 1)
+      // In the last view the wall is in sight again and coming: the rumble
+      // rises with it, slowly, then all at once.
+      const closing = p >= P.far ? lastViewProgress(p) ** 2.5 : 0
+      glide(ctx, under.gain, unease * db(-17 + 4 * godsEye) + closing * db(-11), 0.5)
+      glide(ctx, underFilter.frequency, 90 + 260 * unease + 300 * godsEye + 520 * closing, 0.5)
+      glide(ctx, cluster.gain, godsEye * db(-36) + closing * db(-30), 0.8)
 
       // The cold drone rises out of the silence over about 3 s.
       const far = smoothstep(P.far, P.far + 0.03, p)
       glide(ctx, cold.gain, far * db(-17), 0.3)
-      glide(ctx, thin.out.gain, far * db(-30 + 6 * smoothstep(0.9, 1, p)), 0.5)
+      glide(ctx, thin.out.gain, far * db(-30 + 6 * closing), 0.5)
 
       if (crossed(prev, p, P.nucleate)) wrongTone()
       prev = p

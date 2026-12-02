@@ -14,7 +14,7 @@ import { sound } from './sound'
 // (Albrecht & Sorbo 2004); recurrence takes ~10^(10^122) yr (Dyson, Kleban &
 // Susskind 2002), who read it as a sign the assumptions are wrong.
 const scenario: Scenario = {
-  durationSeconds: 110,
+  durationSeconds: 120,
   chapters: [
     { at: 0, title: 'Today', fact: 'Remember this view. It comes back.' },
     { at: P.fade, title: 'The lights go out', fact: 'The last stars shine for 10 trillion years.' },
@@ -29,7 +29,7 @@ const scenario: Scenario = {
   ],
   clock: (p) => (p < 0.012 ? 'Today' : `${formatLog10Years(log10YearsAt(p))} from now`),
   sound,
-  preview: { from: 0.53, to: 0.585 },
+  preview: { from: 0.473, to: 0.51 },
   Scene,
 }
 

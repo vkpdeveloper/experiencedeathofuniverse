@@ -1,4 +1,4 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { BufferAttribute, BufferGeometry, Matrix3, Matrix4, Quaternion, Vector3, type Group } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
@@ -13,13 +13,25 @@ import { createBlackbodyLut } from './blackbodyLut'
 import { createRedshiftedDeepFieldMaterial, withoutLocalGroup } from './deepField'
 import { LastLight } from './LastLight'
 import { GALAXIES, localGroupFor } from './localGroup'
-import { etaAt, gyrAt, log10MatterLeft, log10ScaleFactor, logClock, MASS_FRACTION_M31, relativeOrbit, yearsAt } from './model'
+import {
+  at,
+  DURATION,
+  etaAt,
+  FLASH_PROGRESS,
+  gyrAt,
+  log10MatterLeft,
+  log10ScaleFactor,
+  logClock,
+  MASS_FRACTION_M31,
+  relativeOrbit,
+  yearsAt,
+} from './model'
 import { createLocalGroupMaterial } from './starMaterial'
 
 const UP = new Vector3(0, 1, 0)
 
 /** Seeded geometry of this visit: orbit plane, galaxy tilts, satellite orbits, camera shots. */
-function makeLayout(seed: number) {
+function makeLayout(seed: number, portrait: boolean) {
   const rng = createRng(deriveSeed(seed, 'heat-death-layout'))
   const heading = rng.range(0, Math.PI * 2)
   // Orbit plane roughly horizontal so the camera's "up" reads naturally.
@@ -45,30 +57,66 @@ function makeLayout(seed: number) {
   const lmcOffset = new Vector3(...rng.direction()).multiplyScalar(0.05)
   const m33Offset = new Vector3(...rng.direction()).projectOnPlane(normal).normalize().multiplyScalar(0.2)
 
-  const shots: Shot[] = [
-    { at: 0, target: [0, 0, 0], position: vec(-1, 0.35, 0.2, 0.017), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.03, target: [0, 0, 0], position: vec(-1, 0.2, 0.4, 0.042), minDistance: 0.002, maxDistance: 3 },
+  // Same, but with a fixed side of the orbit, for shots that must face the collision.
+  const orbitVec = (a: number, b: number, c: number, len: number) =>
+    e1.clone().multiplyScalar(a).addScaledVector(UP, b).addScaledVector(e2, c).normalize().multiplyScalar(len).toArray()
+
+  const shot = (seconds: number, position: [number, number, number], minDistance = 0.002): Shot => ({
+    at: at(seconds),
+    target: [0, 0, 0],
+    position,
+    minDistance,
+    maxDistance: 3,
+  })
+  const shots = [
+    shot(0, vec(-1, 0.35, 0.2, 0.017)),
+    shot(3, vec(-1, 0.2, 0.4, 0.042)),
     // Behind the Milky Way, watching Andromeda grow as it falls in.
-    { at: 0.07, target: [0, 0, 0], position: vec(-1, 0.3, 0.35, 0.065), minDistance: 0.005, maxDistance: 3 },
-    { at: 0.115, target: [0, 0, 0], position: vec(-0.3, 0.6, 1, 0.2), minDistance: 0.005, maxDistance: 3 },
-    { at: 0.165, target: [0, 0, 0], position: vec(0.2, 0.55, 1, 0.1), minDistance: 0.003, maxDistance: 3 },
-    { at: 0.2, target: [0, 0, 0], position: vec(0.6, 0.3, 1, 0.042), minDistance: 0.003, maxDistance: 3 },
-    { at: 0.27, target: [0, 0, 0], position: vec(0.8, 0.1, 0.8, 0.032), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.34, target: [0, 0, 0], position: vec(0.9, 0.35, 0.5, 0.026), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.45, target: [0, 0, 0], position: vec(1, 0.5, 0.1, 0.024), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.55, target: [0, 0, 0], position: vec(0.8, 0.6, -0.5, 0.07), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.585, target: [0, 0, 0], position: vec(0.8, 0.6, -0.5, 0.032), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.635, target: [0, 0, 0], position: vec(0.4, 0.4, -1, 0.0055), minDistance: 0.002, maxDistance: 3 },
-    { at: 0.735, target: [0, 0, 0], position: vec(0, 0.5, -1, 0.005), minDistance: 0.0005, maxDistance: 3 },
-    { at: 0.925, target: [0, 0, 0], position: vec(-0.5, 0.3, -1, 0.007), minDistance: 0.0005, maxDistance: 3 },
+    shot(7, vec(-1, 0.3, 0.35, 0.065), 0.005),
+    // On a tall screen the camera looks along the line between the two
+    // galaxies, from higher up, so one sits above the other instead of both
+    // falling off the sides.
+    shot(10.5, portrait ? orbitVec(-0.53, 0.8, -0.85, 0.13) : orbitVec(-0.9, 0.5, -0.45, 0.1), 0.005),
+    // The first pass (4.4 billion years), from above the orbit.
+    shot(12.8, portrait ? orbitVec(-0.45, 1, -0.26, 0.3) : orbitVec(-0.25, 1, -0.5, 0.16), 0.005),
+    // Flung apart, trailing tails of stars, before they fall back.
+    shot(16, orbitVec(0.3, 0.9, -0.6, portrait ? 0.32 : 0.25), 0.005),
+    shot(19, orbitVec(0.5, 0.6, -0.8, 0.12), 0.003),
+    shot(22, vec(0.6, 0.3, 1, 0.045), 0.003),
+    shot(29, vec(0.8, 0.1, 0.8, 0.032)),
+    shot(36, vec(0.9, 0.35, 0.5, 0.026)),
+    shot(45, vec(1, 0.5, 0.1, 0.022)),
+    // The dead galaxy: inside it while the dead stars stream out past the view.
+    shot(57, vec(0.85, 0.55, -0.3, 0.015)),
+    shot(62.5, vec(0.8, 0.6, -0.5, 0.012)),
+    // In close as what is left spirals into the middle.
+    shot(67.5, vec(0.4, 0.4, -1, 0.0085)),
+    // The flung-out stars are now a sky all around; then matter itself decays.
+    shot(74.5, vec(0.15, 0.45, -1, 0.0065), 0.0005),
+    shot(83, vec(0, 0.5, -1, 0.005), 0.0005),
+    { ...shot(0, vec(-0.5, 0.3, -1, 0.007), 0.0005), at: FLASH_PROGRESS },
   ]
   return { normal, e1, e2, orientations, lmcOffset, m33Offset, shots }
 }
 
 /** Brightness boost as the galaxy dims, like a camera opening up (but never fully). */
-const exposureAt = keyframes([[9.8, 1], [10.1, 0.7], [11, 0.9], [12, 1.8], [12.8, 3.4], [13.3, 4.5]])
+const exposureAt = keyframes([
+  [9.6, 1], [9.85, 0.6], [10.1, 0.7], [11, 0.9], [12, 1.8], [12.8, 3.4], [13.3, 4.5], [13.7, 8], [13.9, 14],
+])
 
-const ghostBoost = keyframes([[14, 1], [22, 1.3], [31, 4], [38, 6]])
+/** False-colour level of the dead stars, rising as they spread thin. */
+const ghostLevel = keyframes([[14, 0.6], [18, 0.6], [21, 1.0], [24, 1.6], [30, 2.4], [34, 6]])
+
+// Their false colour cools with them: ember orange, deep red, then a cold violet
+// as only the heat of decaying protons is left (~0.06 K).
+const ASH: [number, [number, number, number]][] = [
+  [14.4, [0.95, 0.4, 0.14]],
+  [18, [0.8, 0.2, 0.07]],
+  [25, [0.5, 0.09, 0.1]],
+  [32, [0.28, 0.13, 0.4]],
+  [37, [0.3, 0.3, 0.62]],
+]
+const ashChannels = [0, 1, 2].map((c) => keyframes(ASH.map(([eta, rgb]): [number, number] => [eta, rgb[c]])))
 
 const tmpVec = new Vector3()
 const tmpRel = new Vector3()
@@ -78,7 +126,8 @@ const spinQuat = new Quaternion()
 const frameQuats = GALAXIES.map(() => new Quaternion())
 
 export function Scene() {
-  const layout = useMemo(() => makeLayout(sessionSeed), [])
+  const portrait = useThree((s) => s.size.width < s.size.height)
+  const layout = useMemo(() => makeLayout(sessionSeed, portrait), [portrait])
   const lut = useMemo(() => createBlackbodyLut(), [])
   const cloud = useMemo(() => localGroupFor(sessionSeed), [])
   const stars = useMemo(() => createLocalGroupMaterial(lut), [lut])
@@ -162,16 +211,18 @@ export function Scene() {
     }
     u.uOrbitNormal.value.copy(layout.normal)
     // The merged galaxy turns slowly, at a pace set by the film, not the clock.
-    tmpMat4.makeRotationAxis(layout.normal, 0.08 * Math.min(Math.max(logClock(p) - 9.6, 0), 3) + 6 * Math.max(p - 0.2, 0))
+    tmpMat4.makeRotationAxis(layout.normal, 0.08 * Math.min(Math.max(logClock(p) - 9.6, 0), 3) + 6 * Math.max(p - at(24), 0))
     u.uRemMat.value.setFromMatrix4(tmpMat4)
 
     u.uEta.value = eta
     u.uGyr.value = gyr
     u.uBurst.value = smoothstep(4.3, 5.6, gyr) * (1 - smoothstep(7, 10.5, gyr))
     u.uExposure.value = exposureAt(eta)
-    // The false-colour view fades in as the white dwarfs fade out, and grows
-    // stronger as the remnants spread thin, so the dark eras stay readable.
-    u.uGhost.value = smoothstep(12.85, 13.4, eta) * ghostBoost(eta)
+    // After the last star the screen is truly black for a couple of seconds.
+    // Then the false-colour view of the dead stars comes up slowly.
+    u.uGhost.value = smoothstep(14.5, 15.8, eta) * ghostLevel(eta)
+    u.uAsh.value.setRGB(ashChannels[0](eta), ashChannels[1](eta), ashChannels[2](eta))
+    u.uSeconds.value = p * DURATION
     u.uBhView.value = smoothstep(21, 26, eta)
     u.uMatter.value = 10 ** log10MatterLeft(eta)
     u.uViewportHeight.value = state.size.height * state.viewport.dpr

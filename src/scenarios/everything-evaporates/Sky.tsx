@@ -11,6 +11,7 @@ import {
   ShaderMaterial,
   SphereGeometry,
   Vector3,
+  Vector4,
 } from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed } from '../../engine/random'
@@ -24,6 +25,11 @@ import { EMBER_K, galaxyDissolved, logYearsAt, progressAtLog, starlightAt, years
 // the curvature glow is switched on, every remnant shows as a faint ember that
 // winks out with a small flash when its own lifetime runs out. Long before
 // that the galaxy itself dissolves, scattering the remnants across the sky.
+// A black hole or neutron star in front bends their light: the sky behind it
+// is pushed outward into a ring.
+
+/** A compact body in front of the sky: where it is, and its Schwarzschild radius at progress p. */
+export type Lens = { position: [number, number, number]; rs: (p: number) => number }
 
 const STARS = 15000
 /** Faint resolved stars in the Milky Way band (its diffuse glow is the band shader). */
@@ -52,6 +58,8 @@ export function createSkyMaterial() {
       uEmber: { value: new Color(...blackbodyRgb(EMBER_K)) },
       uPixelRatio: { value: 1 },
       uDissolve: { value: 0 },
+      // xyz: direction to the lens in view space, w: its Einstein angle squared (0 = none).
+      uLens: { value: [new Vector4(), new Vector4()] },
     },
     vertexShader: /* glsl */ `
       attribute vec3 color;
@@ -64,12 +72,40 @@ export function createSkyMaterial() {
       uniform float uEmberGain;
       uniform float uPixelRatio;
       uniform float uDissolve;
+      uniform vec4 uLens[2];
       varying vec3 vColor;
       varying float vEmber;
       varying float vFlash;
+      // Where a star at direction d appears once a mass at lens.xyz bends its
+      // light. A ray seen at angle theta from the mass is bent by
+      // (rs / D) cot(theta / 2), so the star's true angle is
+      // beta = theta - k cot(theta / 2) with k = rs / D. Solved for theta by
+      // Newton's method from the small-angle answer. Returns the brightening too.
+      vec3 lensed(vec3 d, vec4 lens, inout float gain) {
+        if (lens.w <= 0.0) return d;
+        float c = clamp(dot(d, lens.xyz), -1.0, 1.0);
+        vec3 side = d - lens.xyz * c;
+        float len = length(side);
+        if (len < 1e-4) return d;
+        float beta = acos(c);
+        float k = 0.5 * lens.w;
+        float theta = 0.5 * (beta + sqrt(beta * beta + 4.0 * lens.w));
+        float slope = 1.0;
+        for (int i = 0; i < 3; i++) {
+          float s = sin(0.5 * theta);
+          slope = 1.0 + 0.5 * k / (s * s);
+          theta -= (theta - k * cos(0.5 * theta) / s - beta) / slope;
+        }
+        theta = min(theta, 3.1);
+        gain *= clamp(sin(theta) / (max(sin(beta), 0.02) * slope), 1.0, 5.0);
+        return lens.xyz * cos(theta) + (side / len) * sin(theta);
+      }
       void main() {
-        vec3 dir = normalize(mix(position, scatter, uDissolve));
-        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * dir, 1.0);
+        vec3 dir = mat3(modelViewMatrix) * normalize(mix(position, scatter, uDissolve));
+        float gain = 1.0;
+        dir = lensed(dir, uLens[0], gain);
+        dir = lensed(dir, uLens[1], gain);
+        gl_Position = projectionMatrix * vec4(dir, 1.0);
         float p = uProgress;
         float star = 1.0 - smoothstep(starEnd - 0.004, starEnd + 0.004, p);
         float alive = 1.0 - step(remnantEnd, p);
@@ -77,9 +113,9 @@ export function createSkyMaterial() {
         float since = p - remnantEnd;
         float flash = since >= 0.0 ? exp(-since / 0.0035) * glow * 3.0 : 0.0;
         vColor = color * star;
-        vEmber = ember;
+        vEmber = ember * gain;
         vFlash = flash;
-        float s = max(size * star, max(1.8 + glow * 0.6, 2.0 + 2.5 * flash) * step(0.001, ember + flash));
+        float s = max(size * star, max(1.8 + glow * 0.6 + 0.4 * (gain - 1.0), 2.0 + 2.5 * flash) * step(0.001, ember + flash));
         gl_PointSize = s * uPixelRatio;
       }
     `,
@@ -178,14 +214,21 @@ export function galacticPlane(seed: number) {
   return { pole, u, v }
 }
 
-type SkyProps = { seed: number; material: ShaderMaterial; band: ShaderMaterial; emberGain: (p: number) => number }
+type SkyProps = {
+  seed: number
+  material: ShaderMaterial
+  band: ShaderMaterial
+  emberGain: (p: number) => number
+  /** Up to two bodies that bend the sky's light. */
+  lenses: Lens[]
+}
 
 /** Brightness of the band's diffuse light today (scene exposure). */
 const BAND_LIGHT = 0.22
 // Colour of the remaining starlight, 3000-5800 K in 100 K steps.
 const STARLIGHT_RGB = Array.from({ length: 29 }, (_, i) => blackbodyRgb(3000 + i * 100))
 
-export function Sky({ seed, material, band, emberGain }: SkyProps) {
+export function Sky({ seed, material, band, emberGain, lenses }: SkyProps) {
   const geometry = useMemo(() => {
     const rng = createRng(deriveSeed(seed, 'evaporates-sky'))
     rng.direction() // the pole, see galacticPlane
@@ -274,9 +317,24 @@ export function Sky({ seed, material, band, emberGain }: SkyProps) {
 
   useEffect(() => () => geometry.dispose(), [geometry])
   const bandMesh = useRef<Mesh>(null)
+  const toLens = useMemo(() => new Vector3(), [])
 
   useFrame((state) => {
     const p = getProgress()
+    const slots: Vector4[] = material.uniforms.uLens.value
+    slots.forEach((slot, i) => {
+      const lens = lenses[i]
+      const rs = lens ? lens.rs(p) : 0
+      if (!lens || rs <= 0) {
+        slot.w = 0
+        return
+      }
+      toLens.set(...lens.position).sub(state.camera.position)
+      const distance = toLens.length()
+      toLens.transformDirection(state.camera.matrixWorldInverse)
+      // Einstein angle squared for a source at infinity: 2 rs / D.
+      slot.set(toLens.x, toLens.y, toLens.z, (2 * rs) / distance)
+    })
     material.uniforms.uProgress.value = p
     material.uniforms.uEmberGain.value = emberGain(p)
     material.uniforms.uPixelRatio.value = state.viewport.dpr

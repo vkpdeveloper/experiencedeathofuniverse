@@ -247,38 +247,65 @@ export const createState = (): State => ({ t: 0, phase: 'classical', rho: 0, tem
 // linear in Planck times through the bounce itself so it reads as a moment.
 
 const log10Pl = Math.log10(planckTime)
+/** Progress at which the last Planck time before the bounce begins, and the first one after it ends. */
+const LAST_PLANCK = 0.42
+const FIRST_PLANCK = 0.53
 const beforeBounce = keyframes([
   [0, Math.log10(todayToBounce)],
-  [0.09, Math.log10(turnaroundBeforeBounce)],
-  [0.16, 15.3],
-  [0.2, 10.5],
-  [0.255, 6.5],
-  [0.295, -6],
-  [0.345, -40],
-  [0.405, -42.5],
-  [0.435, log10Pl],
+  [0.085, Math.log10(turnaroundBeforeBounce)],
+  [0.15, 15.3],
+  [0.19, 10.5],
+  [0.245, 6.5],
+  [0.28, -6],
+  [0.325, -40],
+  [0.385, -42.5],
+  [LAST_PLANCK, log10Pl],
 ])
 const afterBounce = keyframes([
-  [0.515, log10Pl],
-  [0.53, -42.5],
-  [0.555, Math.log10(inflationStart)],
-  [0.59, Math.log10(inflationEnd)],
-  [0.615, -12],
-  [0.64, 2.3],
-  [0.675, Math.log10(1e4 * secondsPerYear)],
+  [FIRST_PLANCK, log10Pl],
+  [0.545, -42.5],
+  [0.565, Math.log10(inflationStart)],
+  [0.598, Math.log10(inflationEnd)],
+  [0.62, -12],
+  [0.63, 2.3],
+  [0.65, Math.log10(1e4 * secondsPerYear)],
   [0.725, Math.log10(380_000 * secondsPerYear)],
   [0.755, Math.log10(1e7 * secondsPerYear)],
   [0.795, Math.log10(1.5e8 * secondsPerYear)],
   [0.89, Math.log10(1.5e9 * secondsPerYear)],
   [1, Math.log10(13.8e9 * secondsPerYear)],
 ])
-export const BOUNCE_START = 0.47
-export const BOUNCE_END = 0.48
+/** Real seconds the whole ending takes at 1x. */
+export const DURATION = 114
+/** The bounce is one instant (t = 0) held on screen for about three seconds. */
+export const BOUNCE_START = 0.475
+export const BOUNCE_END = 0.5
+/** Progress where inflation starts and where it ends in reheating. */
+export const INFLATION_START = 0.565
+export const REHEAT = 0.598
 
 export function timeAt(p: number) {
-  if (p <= 0.435) return -(10 ** beforeBounce(p))
-  if (p < BOUNCE_START) return (-planckTime * (BOUNCE_START - p)) / (BOUNCE_START - 0.435)
+  if (p <= LAST_PLANCK) return -(10 ** beforeBounce(p))
+  if (p < BOUNCE_START) return (-planckTime * (BOUNCE_START - p)) / (BOUNCE_START - LAST_PLANCK)
   if (p <= BOUNCE_END) return 0
-  if (p < 0.515) return (planckTime * (p - BOUNCE_END)) / (0.515 - BOUNCE_END)
+  // Square root of progress: the size grows as t^2 near the bounce, so this
+  // makes the rebound move from its first frame instead of easing in.
+  if (p < FIRST_PLANCK) return planckTime * Math.sqrt((p - BOUNCE_END) / (FIRST_PLANCK - BOUNCE_END))
   return 10 ** afterBounce(p)
+}
+
+// ---------------------------------------------------------------------------
+// Pressure waves: a display device, not physics. Through the squeeze, waves of
+// brightness run inward through the lattice, each one heard as a low thud.
+// They come ten times faster by the end, and the last lands as time stops.
+
+const PULSE_FROM = 0.355
+const PULSES = 21
+const PULSE_SPEEDUP = 10
+
+/** Waves so far (fractional part = how far the current one has travelled inward), and their strength 0..1. */
+export function pulseAt(p: number) {
+  const u = Math.min(1, Math.max(0, (p - PULSE_FROM) / (BOUNCE_START - PULSE_FROM)))
+  const active = p > PULSE_FROM && p < BOUNCE_START
+  return { count: (PULSES * (PULSE_SPEEDUP ** u - 1)) / (PULSE_SPEEDUP - 1), strength: active ? 0.25 + 0.75 * u : 0 }
 }

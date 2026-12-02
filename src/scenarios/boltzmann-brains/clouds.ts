@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed, type Rng } from '../../engine/random'
 import { makeSpiralGalaxy } from '../../engine/universe/makeGalaxy'
-import { BRAIN, log10EvaporationYears, P, progressAtLog10Years } from './physics'
+import { BRAIN, log10EvaporationYears, P, progressAtLog10Years, STAR } from './physics'
 
 type Vec3 = [number, number, number]
 type Times = [number, number, number, number]
@@ -20,19 +20,14 @@ function cloudBuilder() {
   const from: number[] = []
   const to: number[] = []
   const times: number[] = []
-  const seeds: number[] = []
-  const normals: number[] = []
   return {
-    /** `normal` (optional) marks a surface point; the shader dims it when facing away. */
-    add(position: Vec3, color: Vec3, size: number, fromOffset: Vec3, toOffset: Vec3, t: Times, seed: number, normal: Vec3 = [0, 0, 0]) {
-      normals.push(...normal)
+    add(position: Vec3, color: Vec3, size: number, fromOffset: Vec3, toOffset: Vec3, t: Times) {
       positions.push(...position)
       colors.push(...color)
       sizes.push(size)
       from.push(...fromOffset)
       to.push(...toOffset)
       times.push(...t)
-      seeds.push(seed)
     },
     build() {
       const g = new BufferGeometry()
@@ -42,8 +37,6 @@ function cloudBuilder() {
       g.setAttribute('aFrom', new BufferAttribute(new Float32Array(from), 3))
       g.setAttribute('aTo', new BufferAttribute(new Float32Array(to), 3))
       g.setAttribute('aTimes', new BufferAttribute(new Float32Array(times), 4))
-      g.setAttribute('aSeed', new BufferAttribute(new Float32Array(seeds), 1))
-      g.setAttribute('aNormal', new BufferAttribute(new Float32Array(normals), 3))
       return g
     },
   }
@@ -145,14 +138,21 @@ export function blackHoleFlashes(seed: number) {
   }
 }
 
-/** When each electron-positron pair appears and annihilates. Shared with the sound. */
+/**
+ * When each electron-positron pair appears and annihilates. Shared with the
+ * sound. None while the brain lives and dies: that stretch is its alone.
+ */
 export function pairTimes(seed: number) {
   const rng = createRng(deriveSeed(seed, 'bb-pairs'))
   const starts: number[] = []
   for (let t = P.pairs - 0.004; t < P.atoms; t += rng.range(0.0035, 0.006)) starts.push(t)
-  for (let i = 0; i < 30; i++) starts.push(rng.range(P.atoms, P.recurrence - 0.015))
+  for (let i = 0; i < 10; i++) starts.push(rng.range(P.atoms, BRAIN.formed - 0.02))
+  for (let i = 0; i < 14; i++) starts.push(rng.range(P.outnumber + 0.02, P.recurrence - 0.015))
   return starts.sort((a, b) => a - b).map((start) => ({ start, end: start + rng.range(0.006, 0.01) }))
 }
+
+/** When each small thing has finished forming: two atoms, a molecule, water, a dust grain. Shared with the sound. */
+export const FORMED = [P.atoms + 0.014, P.atoms + 0.026, P.atoms + 0.036, P.atoms + 0.048, P.dust + 0.014] as const
 
 /**
  * Small fluctuations: electron-positron pairs that blink in and annihilate,
@@ -168,13 +168,13 @@ export function makeSmallFluctuations(seed: number) {
   // Black holes in the scattered remains each end in a burst hotter than 1e9 K.
   const { holes, last } = blackHoleFlashes(seed)
   for (const t of holes) {
-    cloud.add(randomVector(rng, 0.008, 0.05), tint(1e9, 3), 0.0016, [0, 0, 0], [0, 0, 0], [t - 0.0025, t - 0.0002, t, t + 0.003], rng.next())
+    cloud.add(randomVector(rng, 0.008, 0.05), tint(1e9, 3), 0.0016, [0, 0, 0], [0, 0, 0], [t - 0.0025, t - 0.0002, t, t + 0.003])
   }
-  cloud.add([0, 0, 0], tint(1e9, 5), 0.003, [0, 0, 0], [0, 0, 0], [last - 0.005, last - 0.0004, last, last + 0.0045], 0.5)
+  cloud.add([0, 0, 0], tint(1e9, 5), 0.003, [0, 0, 0], [0, 0, 0], [last - 0.005, last - 0.0004, last, last + 0.0045])
   // Its last light: a shell of radiation racing outward into the empty horizon.
   for (let i = 0; i < 2500; i++) {
     const out = scale3(rng.direction(), rng.range(0.045, 0.055))
-    cloud.add([0, 0, 0], tint(rng.range(8000, 30000), 0.35), 0.0005, [0, 0, 0], out, [last - 0.0004, last, last + 0.0004, last + rng.range(0.04, 0.05)], rng.next())
+    cloud.add([0, 0, 0], tint(rng.range(8000, 30000), 0.35), 0.0005, [0, 0, 0], out, [last - 0.0004, last, last + 0.0004, last + rng.range(0.04, 0.05)])
   }
 
   // Pairs blink out of the bath, fall back together and annihilate into two
@@ -191,15 +191,15 @@ export function makeSmallFluctuations(seed: number) {
         const offset = scale3(axis, side * sep)
         const head = k === 0
         const color = scale3(side > 0 ? electron : positron, head ? 1 : 0.35 * (1 - k / 6))
-        cloud.add(add3(center, offset), color, head ? 0.0014 : 0.0007, scale3(offset, -1), scale3(offset, -1), shift(times, k * dur * 0.035), rng.next())
+        cloud.add(add3(center, offset), color, head ? 0.0014 : 0.0007, scale3(offset, -1), scale3(offset, -1), shift(times, k * dur * 0.035))
       }
     }
     // Annihilation: the pair meets and vanishes in a brief flash.
-    cloud.add(center, tint(9000, 2.2), 0.003, [0, 0, 0], [0, 0, 0], [end - dur * 0.1, end, end, end + dur * 0.15], rng.next())
+    cloud.add(center, tint(9000, 2.2), 0.003, [0, 0, 0], [0, 0, 0], [end - dur * 0.1, end, end, end + dur * 0.15])
     const gamma = scale3(rng.direction(), 0.03)
     for (const side of [1, -1]) {
       const path = scale3(gamma, side)
-      cloud.add(add3(center, path), tint(30000, 1.6), 0.0006, scale3(path, -1), [0, 0, 0], [end - 0.0003, end + 0.005, end + 0.005, end + 0.0065], rng.next())
+      cloud.add(add3(center, path), tint(30000, 1.6), 0.0006, scale3(path, -1), [0, 0, 0], [end - 0.0003, end + 0.005, end + 0.005, end + 0.0065])
     }
   }
 
@@ -209,7 +209,7 @@ export function makeSmallFluctuations(seed: number) {
   const assemble = (center: Vec3, t: Times, parts: { at: Vec3; electrons: number; spread: number }[]) => {
     for (const part of parts) {
       const at = add3(center, part.at)
-      cloud.add(at, nucleus, 0.00035, randomVector(rng, 0.006, 0.014), randomVector(rng, 0.008, 0.02), t, rng.next())
+      cloud.add(at, nucleus, 0.00035, randomVector(rng, 0.006, 0.014), randomVector(rng, 0.008, 0.02), t)
       for (let i = 0; i < part.electrons; i++) {
         const jitter = rng.range(-0.002, 0.002)
         cloud.add(
@@ -219,24 +219,24 @@ export function makeSmallFluctuations(seed: number) {
           randomVector(rng, 0.004, 0.014),
           randomVector(rng, 0.006, 0.02),
           shift(t, jitter),
-          rng.next(),
         )
       }
     }
   }
   const spot = () => randomVector(rng, 0.002, 0.011)
   // Hydrogen atoms: one proton, one electron cloud.
-  assemble(spot(), [0.403, 0.418, 0.438, 0.452], [{ at: [0, 0, 0], electrons: 1400, spread: 1 }])
-  assemble(spot(), [0.418, 0.433, 0.452, 0.466], [{ at: [0, 0, 0], electrons: 1400, spread: 1 }])
+  const lifeFrom = (formed: number, hold = 0.016): Times => [formed - 0.012, formed, formed + hold, formed + hold + 0.013]
+  assemble(spot(), lifeFrom(FORMED[0]), [{ at: [0, 0, 0], electrons: 1400, spread: 1 }])
+  assemble(spot(), lifeFrom(FORMED[1]), [{ at: [0, 0, 0], electrons: 1400, spread: 1 }])
   // H2: nuclei 1.4 Bohr radii apart.
-  assemble(spot(), [0.435, 0.45, 0.47, 0.485], [
+  assemble(spot(), lifeFrom(FORMED[2]), [
     { at: [-0.7 * a0, 0, 0], electrons: 700, spread: 1.1 },
     { at: [0.7 * a0, 0, 0], electrons: 700, spread: 1.1 },
   ])
   // Water: O-H bonds of 1.81 Bohr radii at 104.5 degrees.
   const bond = 1.81 * a0
   const half = (104.5 / 2) * (Math.PI / 180)
-  assemble(spot(), [0.452, 0.467, 0.487, 0.502], [
+  assemble(spot(), lifeFrom(FORMED[3]), [
     { at: [0, 0, 0], electrons: 1400, spread: 1.3 },
     { at: [Math.sin(half) * bond, -Math.cos(half) * bond, 0], electrons: 350, spread: 0.9 },
     { at: [-Math.sin(half) * bond, -Math.cos(half) * bond, 0], electrons: 350, spread: 0.9 },
@@ -244,102 +244,123 @@ export function makeSmallFluctuations(seed: number) {
   // A dust grain: a lumpy clump of many atoms.
   const grain = add3(spot(), [0, 0.002, 0])
   const lumps = Array.from({ length: 7 }, () => randomVector(rng, 0, 0.0018))
-  const dustTimes: Times = [0.47, 0.487, 0.505, 0.526]
+  const dustTimes = lifeFrom(FORMED[4], 0.02)
   for (let i = 0; i < 2600; i++) {
     const lump = rng.pick(lumps)
     const p = add3(add3(grain, lump), randomVector(rng, 0, 0.0011 * rng.next() ** 0.5))
-    cloud.add(p, tint(rng.range(2400, 3600), rng.range(0.25, 0.5)), 0.00022, randomVector(rng, 0.006, 0.016), randomVector(rng, 0.008, 0.02), shift(dustTimes, rng.range(-0.003, 0.003)), rng.next())
+    cloud.add(p, tint(rng.range(2400, 3600), rng.range(0.25, 0.5)), 0.00022, randomVector(rng, 0.006, 0.016), randomVector(rng, 0.008, 0.02), shift(dustTimes, rng.range(-0.003, 0.003)))
   }
 
+  return cloud.build()
+}
+
+/** Timeline progress at which a smoothstep(from, to) sweep reaches `level`. */
+function sweepAt(from: number, to: number, level: number) {
+  const x = Math.min(1, Math.max(0, level))
+  return from + (to - from) * (0.5 - Math.sin(Math.asin(1 - 2 * x) / 3))
+}
+
+/**
+ * The brain's matter in flight: sparks that fall in from all around and land
+ * on its surface just as that patch of surface forms, then lift off again as
+ * cold dust when it crumbles. Timings mirror the brain shader's sweeps.
+ */
+export function makeBrainDust(seed: number, brain: BufferGeometry, count = 26000) {
+  const rng = createRng(deriveSeed(seed, 'bb-dust'))
+  const cloud = cloudBuilder()
+  const position = brain.getAttribute('position')
+  const normal = brain.getAttribute('normal')
+  const order = brain.getAttribute('aOrder')
+  const spark = blackbodyRgb(11000)
+  for (let i = 0; i < count; i++) {
+    const v = rng.int(0, position.count)
+    // Just above the surface, so the dust isn't buried in it.
+    const lift = 0.00006
+    const at: Vec3 = [
+      position.getX(v) + normal.getX(v) * lift,
+      position.getY(v) + normal.getY(v) * lift,
+      position.getZ(v) + normal.getZ(v) * lift,
+    ]
+    const land = sweepAt(BRAIN.start + 0.006, BRAIN.formed - 0.004, (order.getX(v) * 0.8 + 0.1 + 0.15) / 1.3)
+    const leave = sweepAt(BRAIN.cut + 0.008, BRAIN.end, (order.getY(v) * 0.75 + 0.125 + 0.15) / 1.3)
+    const times: Times = [Math.max(BRAIN.start, land - rng.range(0.016, 0.03)), land, leave, leave + rng.range(0.03, 0.05)]
+    cloud.add(at, scale3(spark, rng.range(0.25, 0.6)), 0.00008, randomVector(rng, 0.006, 0.03), randomVector(rng, 0.004, 0.02), times)
+  }
   return cloud.build()
 }
 
 /**
- * A human-sized brain as a ghostly cloud: two folded hemispheres, cerebellum
- * and brainstem. Scene units: about 0.016 long. Points concentrate in the
- * cortex; grooves (sulci) are dimmer than ridges (gyri).
+ * The other brains near enough to see: where each is, how it is turned, and
+ * `life` = (when it starts, how many times faster than the first it lives, a
+ * random seed). Few at first, then more and more. Shared with the sound.
  */
-export function makeBrain(seed: number) {
-  const rng = createRng(deriveSeed(seed, 'bb-brain'))
-  const cloud = cloudBuilder()
-  const ghost = blackbodyRgb(9500)
-  const t0: Times = [BRAIN.start, BRAIN.formed, BRAIN.thinkEnd, BRAIN.end]
-  const timesFor = (): Times => {
-    const early = rng.next()
-    const late = rng.next()
-    return [t0[0] + early * 0.014, t0[1] - (1 - early) * 0.006, t0[2] + late * 0.01, t0[3] - (1 - late) * 0.008]
-  }
-  const push = (p: Vec3, brightness: number, size: number, normal?: Vec3) =>
-    cloud.add(p, scale3(ghost, brightness), size, randomVector(rng, 0.005, 0.018), randomVector(rng, 0.012, 0.045), timesFor(), rng.next(), normal)
-  // Ellipsoid surface normal for a point (a dx, b dy, c dz) is along (dx / a, dy / b, dz / c).
-  const ellipsoidNormal = (dx: number, dy: number, dz: number, a: number, b: number, c: number): Vec3 => {
-    const n: Vec3 = [dx / a, dy / b, dz / c]
-    return scale3(n, 1 / Math.hypot(...n))
-  }
-
-  // Cerebral hemispheres (+z is the front). The cortex is folded: grooves
-  // (sulci) are contour lines of two warped fields, so they wind and branch.
-  let placed = 0
-  while (placed < 30000) {
-    const side = placed % 2 === 0 ? 1 : -1
-    let [dx, dy, dz] = rng.direction()
-    const f1 = dz + 0.32 * Math.sin(3.1 * dy + 1.7 * Math.sin(2.3 * dx)) + 0.2 * Math.sin(4.3 * dx * side + 2.9 * dy)
-    const f2 = dy - 0.3 * dz + 0.28 * Math.sin(3.7 * dz + 1.9 * Math.sin(3.3 * dx)) + 0.15 * Math.sin(5.1 * dz)
-    const groove = Math.min(Math.abs(Math.sin(f1 * 22)), Math.abs(Math.sin(f2 * 17 + 1.3)))
-    let gyrus = Math.min(1, groove / 0.45)
-    // Lateral (Sylvian) fissure: a deep groove across each outer face, separating the temporal lobe.
-    const sylvian = Math.abs(dy - (-0.3 + (0.45 - dz) * 0.48))
-    if (dx * side > 0.35 && dz > -0.35 && sylvian < 0.07) gyrus *= sylvian / 0.07
-    const surface = rng.next() < 0.9
-    if (surface && rng.next() > 0.06 + 0.94 * gyrus ** 3) continue
-    placed++
-    const depth = surface ? 1 - 0.05 * rng.next() ** 2 - 0.05 * (1 - gyrus) : rng.next() ** 0.5 * 0.9
-    // Flatten the inner face of each hemisphere and the underside.
-    if (dx * side < 0) dx *= 0.42
-    if (dy < 0) dy *= 0.7
-    // Taller at the back, lower at the front.
-    const height = 0.0052 * (1 - 0.12 * dz)
-    const p: Vec3 = [side * 0.0037 + dx * 0.0035 * depth, 0.0006 + dy * height * depth, dz * 0.0079 * depth]
-    // Temporal lobes bulge down at the sides, toward the front.
-    if (dy < -0.2 && dz > -0.3 && dz < 0.6) p[1] -= 0.0009 * Math.abs(dx)
-    const brightness = surface ? 0.08 + 0.42 * gyrus : 0.05
-    push(p, brightness, surface ? 0.00007 : 0.00006, surface ? ellipsoidNormal(dx, dy, dz, 0.0035, height, 0.0079) : undefined)
-  }
-  // Cerebellum: tucked under the back, finely striped.
-  for (let i = 0; i < 5000; i++) {
-    const [dx, dy, dz] = rng.direction()
-    const stripes = 0.5 + 0.5 * Math.sin(dy * 70 + dz * 18)
-    const r = 1 - 0.08 * rng.next() ** 2
-    push([dx * 0.0043 * r, -0.0043 + dy * 0.0021 * r, -0.0058 + dz * 0.0026 * r], 0.12 + 0.28 * stripes, 0.00006, ellipsoidNormal(dx, dy, dz, 0.0043, 0.0021, 0.0026))
-  }
-  // Brainstem.
-  for (let i = 0; i < 1800; i++) {
-    const h = rng.next()
-    const ang = rng.range(0, Math.PI * 2)
-    const rad = 0.0011 * (1 - 0.3 * h) * Math.sqrt(rng.next() * 0.3 + 0.7)
-    push([Math.cos(ang) * rad, -0.0025 - h * 0.0065, -0.0022 - h * 0.0016 + Math.sin(ang) * rad], 0.14, 0.00006, [Math.cos(ang), 0, Math.sin(ang)])
-  }
-  return cloud.build()
+export function otherBrains(seed: number, count = 26) {
+  const rng = createRng(deriveSeed(seed, 'bb-others'))
+  const span = BRAIN.end - BRAIN.start
+  return Array.from({ length: count }, (_, i) => {
+    const rate = rng.range(2.6, 3.6)
+    // Starts bunch up toward the end of the chapter: the crowd keeps growing.
+    const k = (i / (count - 1)) ** 0.6
+    const start = P.outnumber - 0.012 + k * (P.star - 0.012 - span / rate - (P.outnumber - 0.012))
+    const r = i === 0 ? 0.035 : rng.range(0.045, 0.22)
+    return {
+      position: scale3(rng.direction(), r),
+      rotation: [rng.range(-0.6, 0.6), rng.range(0, Math.PI * 2), rng.range(-0.5, 0.5)] as Vec3,
+      scale: rng.range(0.8, 1.15),
+      life: [start, rate, rng.next()] as Vec3,
+      /** When this one stops, in timeline progress. */
+      cut: start + (BRAIN.cut - BRAIN.start) / rate,
+    }
+  })
 }
 
-/** A Sun-like star (5772 K) condensing out of the void, then dispersing. */
+/** Brains too far away to be more than points, out to hundreds of brain-lengths. */
+export function makeCrowd(seed: number, count = 14000) {
+  const rng = createRng(deriveSeed(seed, 'bb-crowd'))
+  const positions = new Float32Array(count * 3)
+  const colors = new Float32Array(count * 3)
+  const sizes = new Float32Array(count)
+  const seeds = new Float32Array(count * 2)
+  for (let i = 0; i < count; i++) {
+    // Nearer than this they are drawn as whole brains instead.
+    const r = 0.45 + 6 * rng.next() ** 1.7
+    positions.set(randomVector(rng, r, r), i * 3)
+    const k = rng.range(0.5, 1.2)
+    colors.set([k, k, k], i * 3)
+    // About as wide as the glow of one brain.
+    sizes[i] = rng.range(0.008, 0.012)
+    seeds.set([rng.next(), rng.next()], i * 2)
+  }
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(positions, 3))
+  g.setAttribute('color', new BufferAttribute(colors, 3))
+  g.setAttribute('size', new BufferAttribute(sizes, 1))
+  g.setAttribute('aSeed', new BufferAttribute(seeds, 2))
+  return g
+}
+
+/** Radius of the star's surface in scene units. */
+export const STAR_RADIUS = 0.0042
+
+/**
+ * A Sun-like star (5772 K): `gas` falls together onto the surface and later
+ * blows away; `glow` is its light in the space around it while it shines.
+ */
 export function makeStar(seed: number) {
   const rng = createRng(deriveSeed(seed, 'bb-star'))
-  const cloud = cloudBuilder()
-  const times: Times = [P.star - 0.006, 0.738, 0.77, 0.798]
+  const gas = cloudBuilder()
+  const times: Times = [STAR.start - 0.006, STAR.lit, STAR.fade, STAR.end + 0.008]
   for (let i = 0; i < 12000; i++) {
-    // Denser toward the centre, so the disc is brighter in the middle (limb darkening).
-    const r = 0.005 * Math.sqrt(rng.next())
-    const p = randomVector(rng, r, r)
-    cloud.add(p, tint(5772, 0.05), 0.0008, randomVector(rng, 0.02, 0.07), randomVector(rng, 0.03, 0.08), shift(times, rng.range(-0.004, 0.004)), rng.next())
+    const r = STAR_RADIUS * (1 + 0.04 * rng.next())
+    // Cool gas glows red as it falls; it is the star's own colour by the time it lands.
+    const color = tint(rng.range(2600, 5772), 0.07)
+    gas.add(randomVector(rng, r, r), color, 0.0007, randomVector(rng, 0.02, 0.07), randomVector(rng, 0.03, 0.08), shift(times, rng.range(-0.004, 0.004)))
   }
-  // Its glow switches on once the gas is dense enough to fuse.
-  const glow: Times = [times[1] - 0.006, times[1], times[2], times[2] + 0.008]
-  cloud.add([0, 0, 0], tint(5772, 0.5), 0.018, [0, 0, 0], [0, 0, 0], glow, 0.5)
-  for (let i = 0; i < 40; i++) {
-    cloud.add(randomVector(rng, 0, 0.003), tint(5772, 0.12), 0.004, [0, 0, 0], randomVector(rng, 0.01, 0.03), shift(glow, rng.range(0, 0.002)), rng.next())
-  }
-  return cloud.build()
+  const glow = cloudBuilder()
+  const lit: Times = [STAR.lit - 0.004, STAR.lit + 0.004, STAR.fade, STAR.fade + 0.01]
+  glow.add([0, 0, 0], tint(5772, 0.4), 0.03, [0, 0, 0], [0, 0, 0], lit)
+  glow.add([0, 0, 0], tint(5772, 0.12), 0.07, [0, 0, 0], [0, 0, 0], lit)
+  return { gas: gas.build(), glow: glow.build() }
 }
 
 /** The thermal bath: points that blink briefly at random. */

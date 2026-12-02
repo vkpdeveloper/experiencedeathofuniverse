@@ -1,7 +1,9 @@
+import { lerp } from '../../engine/mapping'
 import { createRng, deriveSeed, type Rng } from '../../engine/random'
 import {
   EJECT_ETA,
   EJECT_FRACTION,
+  LAST_STAR_ETA,
   lifetimeYears,
   log10EvaporationYears,
   mainSequenceTemperature,
@@ -55,6 +57,27 @@ export const GALAXIES: GalaxySpec[] = [
 
 /** Stellar black holes we follow (they are the last lights before the central one). */
 const BLACK_HOLES = 120
+/**
+ * Share of red dwarfs that belong to the last generation: born from the last
+ * gas, long after today, so a thinning handful still shines up to 10^14 years.
+ */
+const LATE_FRACTION = 0.13
+/** When the first of the last generation dies, and how steeply their numbers fall. */
+const LATE_FROM_ETA = 13.0
+const LATE_FALLOFF = 2.5
+const LATE_UNTIL_ETA = 13.9
+/**
+ * The final handful go out one at a time between these decades, and all but
+ * the very last are gone by the second, so the last is seen alone.
+ */
+const FAREWELLS = 14
+const FAREWELL_ETA: [number, number] = [13.9, 13.962]
+/**
+ * Dead stars that collide and light a new star (brown dwarf mergers, eta 15-23,
+ * Adams & Laughlin 1997). Only a few shine at any moment.
+ */
+const SPARKS = 260
+export const SPARK_ETA: [number, number] = [15, 23]
 /** Hernquist scale radius of the merged elliptical (effective radius ~1.8x this). */
 const REMNANT_SCALE = 0.0042
 
@@ -102,6 +125,7 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
   const remnantAxes = [1, rng.range(0.7, 0.85), rng.range(0.8, 0.95)]
   let blackHolesLeft = BLACK_HOLES
   let i = 0
+  const late: number[] = []
 
   for (const g of GALAXIES) {
     const tanPitch = Math.tan((g.pitch * Math.PI) / 180)
@@ -188,12 +212,23 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
       let remnant: number
       let supernova = 0
 
+      let born = 0
       if (kind === Kind.Old) {
-        const mass = oldStarMass(rng, bulge)
-        const tau = lifetimeYears(mass)
+        let mass = oldStarMass(rng, bulge)
+        let tau = lifetimeYears(mass)
         const maxAge = bulge ? rng.range(10e9, 12e9) : rng.range(0, 10e9)
         const age = maxAge < tau ? maxAge : rng.next() * tau
-        const left = tau - age
+        let left = tau - age
+        if (mass < 0.35 && rng.next() < LATE_FRACTION) {
+          // Last generation: pick when it dies (ever fewer as the gas runs out),
+          // then count back one lifetime of a very small star to its birth.
+          mass = rng.range(0.08, 0.13)
+          const v = 1 - rng.next() ** (1 / LATE_FALLOFF)
+          left = 10 ** (LATE_FROM_ETA + (LATE_UNTIL_ETA - LATE_FROM_ETA) * v)
+          tau = Math.min(lifetimeYears(mass), 0.9 * left)
+          born = log(left - tau)
+          late.push(i)
+        }
         etaDeath = log(left)
         temperature = mainSequenceTemperature(mass) * rng.range(0.97, 1.03)
         // Display brightness ~ L^0.35 (L ~ M^4, or 0.23 M^2.3 below 0.43 Msun):
@@ -228,7 +263,8 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
         if (kind === Kind.Young && rng.next() < 0.007) supernova = rng.range(8.2, Math.min(etaDeath, 10.4))
       }
       cloud.life.set([etaDeath, etaSecond, temperature, brightness], i * 4)
-      cloud.fate.set([kind, remnant, supernova, starSize * (kind === Kind.Gas ? rng.range(1.2, 2.2) : rng.range(0.7, 1.5))], i * 4)
+      // fate.z is a moment in the star's story: its supernova (young stars) or its late birth.
+      cloud.fate.set([kind, remnant, supernova || born, starSize * (kind === Kind.Gas ? rng.range(1.2, 2.2) : rng.range(0.7, 1.5))], i * 4)
 
       // ---- after the stars: evaporation, mass segregation, swallowing, evaporation
       const rand = rng.next()
@@ -249,6 +285,34 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
       }
     }
   }
+
+  // The final handful, and the very last star at 10^14 years: the smallest
+  // kind (0.08 solar masses), each living its ~10^13 years. Chosen near the
+  // middle of the galaxy so they are on screen when they go.
+  const radius = (n: number) => Math.hypot(cloud.remnant[n * 3], cloud.remnant[n * 3 + 1], cloud.remnant[n * 3 + 2])
+  const central = late.filter((n) => radius(n) > 0.0012 && radius(n) < 0.0045)
+  const tau = lifetimeYears(0.08)
+  const smallest = (n: number, etaDeath: number) => {
+    const years = 10 ** etaDeath
+    cloud.life.set([etaDeath, log(years - 0.3 * tau), mainSequenceTemperature(0.08), 0.05], n * 4)
+    cloud.fate[n * 4 + 2] = log(years - tau)
+  }
+  central.slice(0, FAREWELLS).forEach((n, k) => {
+    smallest(n, lerp(FAREWELL_ETA[0], FAREWELL_ETA[1], ((k + 1) / FAREWELLS) ** 0.8))
+  })
+  smallest(central[FAREWELLS] ?? late[0], LAST_STAR_ETA)
+
+  // Sparks: a few dead stars near the crowded middle collide and burn again.
+  const dead: number[] = []
+  for (let n = 0; n < count; n++) {
+    const quiet = cloud.fate[n * 4] === Kind.Old && cloud.fate[n * 4 + 2] === 0
+    if (quiet && cloud.fate[n * 4 + 1] !== Remnant.BlackHole && radius(n) < 0.009) dead.push(n)
+  }
+  for (let k = 0; k < SPARKS && dead.length; k++) {
+    const n = dead.splice(rng.int(0, dead.length), 1)[0]
+    // Collisions need crowding, so they thin out as the galaxy empties.
+    cloud.fate[n * 4 + 2] = SPARK_ETA[0] + (SPARK_ETA[1] - SPARK_ETA[0]) * rng.next() ** 2.2
+  }
   return cloud
 }
 
@@ -258,6 +322,26 @@ let cached: { seed: number; cloud: LocalGroupCloud } | undefined
 export function localGroupFor(seed: number) {
   if (cached?.seed !== seed) cached = { seed, cloud: makeLocalGroup(seed) }
   return cached.cloud
+}
+
+/** log10(years) at which each spark lights, ascending. */
+export function sparkEtas(cloud: LocalGroupCloud) {
+  const etas: number[] = []
+  for (let i = 0; i < cloud.count; i++) {
+    const moment = cloud.fate[i * 4 + 2]
+    if (cloud.fate[i * 4] === Kind.Old && moment >= SPARK_ETA[0]) etas.push(moment)
+  }
+  return etas.sort((a, b) => a - b)
+}
+
+/** log10(years) at which the last few stars die, ascending (the final entry is the very last star). */
+export function lastStarDeaths(cloud: LocalGroupCloud, howMany: number) {
+  const etas: number[] = []
+  for (let i = 0; i < cloud.count; i++) {
+    const born = cloud.fate[i * 4 + 2]
+    if (cloud.fate[i * 4] === Kind.Old && born > 0 && born < SPARK_ETA[0]) etas.push(cloud.life[i * 4])
+  }
+  return etas.sort((a, b) => a - b).slice(-howMany)
 }
 
 /** log10(years) at which each stellar black hole evaporates, ascending. */

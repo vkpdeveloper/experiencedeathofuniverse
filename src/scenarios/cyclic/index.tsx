@@ -27,7 +27,9 @@ const scenario: Scenario = {
   ],
   clock,
   sound,
-  preview: { from: 0.539, to: 0.599 },
+  // Centred just before the collision: the menu's still image is the middle
+  // frame, and the middle must not land on the white flash.
+  preview: { from: 0.53, to: 0.594 },
   Scene,
 }
 

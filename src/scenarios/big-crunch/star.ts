@@ -63,14 +63,16 @@ export function createStar(lut: Texture) {
         vec3 p = normalize(vSurface);
         float cells = snoise(p * mix(26.0, 9.0, uBoil) + vec3(0.0, 0.0, uTime * 0.04));
         cells += 0.5 * snoise(p * mix(60.0, 20.0, uBoil) - vec3(uTime * 0.05));
-        float ripple = cells * mix(0.035, 0.12, uBoil);
+        // Once the sky outshines it the disc is a silhouette: its cells stop reading.
+        float ripple = cells * mix(0.035, 0.12, uBoil) * (1.0 - 0.9 * uHeated);
         float temp = pow(limb, 0.25) * (1.0 + ripple);
         vec3 col = blackbody(uLogT + 0.4342945 * log(temp)) * uBrightness * limb * pow(1.0 + ripple, uSlope);
         // Once the sky is hotter than the star, it cooks the star from outside:
         // the outer layers glow at nearly the sky's temperature, so the dark
         // disc gets a burning rim that boils into the sky.
-        float flare = 0.5 + 0.5 * snoise(p * 7.0 + vec3(uTime * 0.25, 0.0, 0.0));
-        float rim = pow(1.0 - mu, mix(3.0, 1.4, uHeated)) * (0.6 + 0.8 * flare);
+        // Broad and uneven: fine detail here would read as dimples on the dark disc.
+        float flare = 0.5 + 0.5 * snoise(p * 2.2 + vec3(uTime * 0.25, 0.0, 0.0));
+        float rim = pow(1.0 - mu, mix(3.0, 2.2, uHeated)) * (0.7 + 0.6 * flare);
         vec3 outside = blackbody(uSkyLogT + 0.05) * uSkyBrightness * 1.6;
         col = mix(col, outside, clamp(uHeated * rim, 0.0, 1.0));
         gl_FragColor = vec4(col * uOpacity, uOpacity);
@@ -88,15 +90,21 @@ export function createStar(lut: Texture) {
  * Uniform over the sky because by then there are no galaxies left to make a
  * band. `rank` lets more stars appear as space packs them closer.
  */
-export function createStarSea(seed: number, count = 24_000) {
+export function createStarSea(seed: number, count = 60_000) {
   const rng = createRng(deriveSeed(seed, 'star-sea'))
   const positions = new Float32Array(count * 3)
   const colors = new Float32Array(count * 3)
   const sizes = new Float32Array(count)
   const ranks = new Float32Array(count)
+  const drifts = new Float32Array(count * 3)
   for (let i = 0; i < count; i++) {
     const [x, y, z] = rng.direction()
     positions.set([x * 100, y * 100, z * 100], i * 3)
+    // Each star has its own motion across the sky (they move at thousands of
+    // km/s once the galaxies have dissolved, Rees 1969).
+    const [dx, dy, dz] = rng.direction()
+    const speed = 100 * (0.3 + rng.next())
+    drifts.set([dx * speed, dy * speed, dz * speed], i * 3)
     const [r, g, b] = blackbodyRgb(sampleStellarTemperature(rng.next))
     const flux = 0.08 + 2.4 * rng.next() ** 10
     colors.set([r * flux, g * flux, b * flux], i * 3)
@@ -108,19 +116,28 @@ export function createStarSea(seed: number, count = 24_000) {
   geometry.setAttribute('color', new BufferAttribute(colors, 3))
   geometry.setAttribute('size', new BufferAttribute(sizes, 1))
   geometry.setAttribute('rank', new BufferAttribute(ranks, 1))
+  geometry.setAttribute('drift', new BufferAttribute(drifts, 3))
 
   const material = new ShaderMaterial({
-    uniforms: { uOpacity: { value: 0 }, uReveal: { value: 0 }, uBoost: { value: 1 }, uPixelRatio: { value: 1 } },
+    uniforms: {
+      uOpacity: { value: 0 },
+      uReveal: { value: 0 },
+      uBoost: { value: 1 },
+      uDrift: { value: 0 },
+      uPixelRatio: { value: 1 },
+    },
     vertexShader: /* glsl */ `
       attribute vec3 color;
       attribute float size;
       attribute float rank;
+      attribute vec3 drift;
+      uniform float uDrift;
       uniform float uPixelRatio;
       uniform float uReveal;
       uniform float uBoost;
       varying vec3 vColor;
       void main() {
-        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * position, 1.0);
+        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * (position + drift * uDrift), 1.0);
         float shown = 1.0 - smoothstep(uReveal - 0.05, uReveal, rank);
         gl_PointSize = size * uPixelRatio * shown;
         vColor = color * uBoost * shown;

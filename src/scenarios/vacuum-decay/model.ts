@@ -28,7 +28,7 @@ const MPC_PER_S = c / megaparsec
 
 // Real LambdaCDM expansion (Planck 2018) while the wall travels. The wall moves
 // on a light ray, so its comoving radius is chi(t) = integral of c dt / a.
-const history = integrateExpansion(lambdaCdm(), { untilGyr: 4, steps: 4000 })
+const history = integrateExpansion(lambdaCdm(), { untilGyr: 5, steps: 5000 })
 const chiTable = (() => {
   const s = history.samples
   const chi = new Float64Array(s.length)
@@ -72,7 +72,28 @@ const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k]
 // galaxy cluster where, by pure chance, the Higgs field tunnels.
 
 export const web = makeCosmicWeb(sessionSeed)
-export const outerWeb = makeCosmicWeb(deriveSeed(sessionSeed, 'vacuum-outer'), { count: 26000, radius: 650 })
+
+function concat(parts: GalaxyInstances[]): GalaxyInstances {
+  const join = (pick: (g: GalaxyInstances) => Float32Array) => {
+    const out = new Float32Array(parts.reduce((n, g) => n + pick(g).length, 0))
+    let at = 0
+    for (const g of parts) {
+      out.set(pick(g), at)
+      at += pick(g).length
+    }
+    return out
+  }
+  return {
+    offsets: join((g) => g.offsets),
+    sizes: join((g) => g.sizes),
+    rotations: join((g) => g.rotations),
+    cells: join((g) => g.cells),
+    tilts: join((g) => g.tilts),
+    brightness: join((g) => g.brightness),
+    count: parts.reduce((n, g) => n + g.count, 0),
+    clusters: parts.flatMap((g) => g.clusters),
+  }
+}
 
 /** Disk scale lengths in Mpc (Milky Way: about 3 kpc). */
 export const HOME_SCALE = 0.003
@@ -121,9 +142,17 @@ export const nucleationDistanceMpc = len(nucleation)
  * as r^1.2: at every zoom of the sweep there are galaxies at the wall's edge.
  * The first few are dwarf satellites within 250 kpc, like the Magellanic Clouds.
  */
-export const neighbours = makeNeighbours(deriveSeed(sessionSeed, 'vacuum-neighbours'), 4000, 60)
+export const neighbours = makeNeighbours(deriveSeed(sessionSeed, 'vacuum-neighbours'), {
+  count: 4000,
+  dwarfs: 60,
+  centre: layout.victimCenter,
+  reach: 60,
+  closest: 0.25,
+})
 
-function makeNeighbours(seed: number, count: number, dwarfs: number): GalaxyInstances {
+type Group = { count: number; dwarfs: number; centre: Vec3; reach: number; closest: number }
+
+function makeNeighbours(seed: number, { count, dwarfs, centre, reach, closest }: Group): GalaxyInstances {
   const rng = createRng(seed)
   const offsets = new Float32Array(count * 3)
   const sizes = new Float32Array(count)
@@ -133,10 +162,11 @@ function makeNeighbours(seed: number, count: number, dwarfs: number): GalaxyInst
   const brightness = new Float32Array(count)
   for (let i = 0; i < count; i++) {
     const dwarf = i < dwarfs
-    // Inverse CDF of N(<r) ~ r^1.2. Big neighbours no closer than 0.25 Mpc
-    // (Andromeda is 0.77); dwarfs from 30 kpc (the Clouds are at 50 to 60).
-    const r = dwarf ? 0.03 + 0.22 * rng.next() ** (1 / 1.2) : Math.max(0.25, 60 * rng.next() ** (1 / 1.2))
-    offsets.set(add(layout.victimCenter, scale(rng.direction(), r)), i * 3)
+    // Inverse CDF of N(<r) ~ r^1.2. Around the doomed galaxy, big neighbours
+    // come no closer than 0.25 Mpc (Andromeda is 0.77); dwarfs from 30 kpc
+    // (the Clouds are at 50 to 60).
+    const r = dwarf ? 0.03 + 0.22 * rng.next() ** (1 / 1.2) : Math.max(closest, reach * rng.next() ** (1 / 1.2))
+    offsets.set(add(centre, scale(rng.direction(), r)), i * 3)
     sizes[i] = (dwarf ? 0.006 : 0.035) * Math.exp(rng.normal() * 0.45)
     rotations[i] = rng.range(0, Math.PI * 2)
     cells[i] = rng.int(0, ATLAS_GRID * ATLAS_GRID)
@@ -167,8 +197,10 @@ export const P = {
   lastDay: 0.73,
   lastSecond: 0.765,
   arrive: 0.85,
-  /** End of the black beat after the wall passes. */
-  far: 0.862,
+  /** End of the black, silent beat after the wall passes. */
+  far: 0.892,
+  /** The wall reaches the last camera: black and silent to the end. */
+  engulf: 0.984,
 }
 
 /** Time since nucleation, log10(seconds): sub-Planckian start, then a galaxy-crossing. */
@@ -201,8 +233,14 @@ const logSinceArrival = keyframes([
   [P.far, Math.log10(1e6 * secondsPerYear)],
 ])
 
-/** Years shown in the far view after the black beat. */
-const FAR_SPAN_YEARS = 1.5e9
+/** Years shown in the last view after the black beat. */
+const FAR_SPAN_YEARS = 3.6e9
+
+/**
+ * 0..1 through the last view. Its clock runs as the square of this, so the
+ * wall starts slowly and is rushing by the time it reaches the camera.
+ */
+export const lastViewProgress = (p: number) => clamp((p - P.far) / (P.engulf - P.far))
 
 export type VacuumState = {
   phase: 'before' | 'growing' | 'after'
@@ -267,11 +305,8 @@ export function vacuumState(p: number): VacuumState {
       seen,
     }
   }
-  // After arrival: log clock through the black, then 1.5 Gyr of the far view.
-  const after =
-    p < P.far
-      ? 10 ** logSinceArrival(p)
-      : (1e6 + ((p - P.far) / (1 - P.far)) * FAR_SPAN_YEARS) * secondsPerYear
+  // After arrival: log clock through the black, then 3.6 Gyr of the last view.
+  const after = p < P.far ? 10 ** logSinceArrival(p) : (1e6 + lastViewProgress(p) ** 2 * FAR_SPAN_YEARS) * secondsPerYear
   const tGyr = arrivalGyr + after / SECONDS_PER_GYR
   const a = history.aAt(tGyr)
   const radius = chiAt(tGyr)
@@ -287,3 +322,64 @@ export function vacuumState(p: number): VacuumState {
     seen,
   }
 }
+
+// --- The last view ------------------------------------------------------------
+// A camera that rides the Hubble flow on the far side of us from the bubble,
+// placed where the wall arrives exactly at P.engulf.
+
+/** Comoving distance from the nucleation point to the last camera (Mpc). */
+export const lastCameraDistance = vacuumState(P.engulf).radius
+
+/** Comoving position of the last camera: past us, a little off the wall's axis. */
+export const lastCamera: Vec3 = (() => {
+  const n = wallDirection
+  const up: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+  const side: Vec3 = [up[1] * n[2] - up[2] * n[1], up[2] * n[0] - up[0] * n[2], up[0] * n[1] - up[1] * n[0]]
+  const dir = add(scale(n, -0.9), scale(side, 0.44 / len(side)))
+  return add(nucleation, scale(dir, lastCameraDistance / len(dir)))
+})()
+
+/**
+ * The galaxies around the last camera, clustered the same way as the doomed
+ * galaxy's neighbours, so there are galaxies at every distance in front of
+ * the wall as it closes in. None within 4 Mpc: the camera drifts a little.
+ */
+export const lastNeighbours = makeNeighbours(deriveSeed(sessionSeed, 'vacuum-last'), {
+  count: 3000,
+  dwarfs: 0,
+  centre: lastCamera,
+  reach: 120,
+  closest: 4,
+})
+
+/**
+ * The web beyond the central patch: more patches of the same web, twelve
+ * around us (on the corners of an icosahedron) and five from there out to
+ * the last camera. One huge patch would stretch its filaments into hairlines
+ * hundreds of Mpc long; real filaments are tens of Mpc long, like these.
+ */
+export const outerWeb = (() => {
+  const seed = deriveSeed(sessionSeed, 'vacuum-outer')
+  const rng = createRng(seed)
+  // Icosahedron corners: (0, +-1, +-phi) and its cyclic permutations.
+  const phi = (1 + Math.sqrt(5)) / 2
+  const corners: Vec3[] = []
+  for (const a of [-1, 1]) for (const b of [-phi, phi]) corners.push([0, a, b], [a, b, 0], [b, 0, a])
+  const tilt: Vec3 = [rng.range(0, Math.PI), rng.range(0, Math.PI), rng.range(0, Math.PI)]
+  const centres = corners.map((corner) => scale(rotateXYZ(corner, tilt), 410 / Math.hypot(1, phi)))
+  // Toward us from the last camera, fanned out so the gap between is filled.
+  const home = scale(lastCamera, -1 / len(lastCamera))
+  centres.push(lastCamera)
+  for (const fan of [[0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9]] as const) {
+    const lean = rotateXYZ([fan[0], fan[1], 0], tilt)
+    const dir = add(home, lean)
+    centres.push(add(lastCamera, scale(dir, 340 / len(dir))))
+  }
+  return concat(
+    centres.map((centre, i) => {
+      const patch = makeCosmicWeb(deriveSeed(seed, `patch-${i}`), { count: 2200, radius: 260 })
+      for (let j = 0; j < patch.offsets.length; j++) patch.offsets[j] += centre[j % 3]
+      return { ...patch, clusters: patch.clusters.map((c) => add(c, centre)) }
+    }),
+  )
+})()

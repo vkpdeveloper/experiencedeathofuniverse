@@ -217,7 +217,10 @@ const STRETCH_RATES: [number, number][] = [
   [0.52, 45],
   [0.645, 45],
   [0.79, 24],
-  [1, 30],
+  [0.93, 30],
+  // The cascade of snapping quark strings keeps speeding up to the last frame.
+  [0.965, 42],
+  [1, 60],
 ]
 const STRETCH: [number, number][] = [[0, 0]]
 for (const [until, rate] of STRETCH_RATES) {
@@ -247,3 +250,16 @@ export const hubbleRadius = (t: number) => c / hubbleSIAt(t)
  * 1977). Valid here because H changes slowly (H'/H^2 = lambda/H << 1).
  */
 export const horizonTemperature = (t: number) => (hbar * hubbleSIAt(t)) / (2 * Math.PI * kB)
+
+/** The film dives from the atoms to the nucleus between these two moments. */
+export const NUCLEUS_DIVE = [0.762, 0.776] as const
+/** Beyond this the horizon is so far outside the frame that the sky is just a direction. */
+export const HORIZON_FAR = 1e4
+/**
+ * The horizon's radius around the particle at the origin, in the nucleus
+ * stage's femtometres: 140 fm as the nucleus comes into view, 2.6 fm when
+ * the protons let go. Before that stage it is far outside any frame.
+ */
+export function horizonRadius(progress: number) {
+  return progress < NUCLEUS_DIVE[1] ? HORIZON_FAR : Math.min(HORIZON_FAR, hubbleRadius(timeAt(progress)) / 1e-15)
+}

@@ -19,6 +19,7 @@ import { createNoiseTexture } from './noise'
 import {
   blackHole,
   CH,
+  EMBER_START,
   emberColor,
   emberGain,
   ends,
@@ -31,7 +32,7 @@ import {
   whiteDwarfThermal,
   yearsAt,
 } from './physics'
-import { createBandMaterial, createSkyMaterial, galacticPlane, Sky } from './Sky'
+import { createBandMaterial, createSkyMaterial, galacticPlane, type Lens, Sky } from './Sky'
 import { createBodyMaterial } from './shaders'
 import { sound } from './sound'
 
@@ -84,35 +85,38 @@ function whiteDwarfFrame(p: number, s: BodyState) {
   const f = massFraction(whiteDwarf, y)
   const unstable = smoothstep(ends.whiteDwarf - 0.025, ends.whiteDwarf, p)
   s.radius = Math.cbrt(f)
-  s.heat = 1 + 1.5 * unstable * unstable
-  s.glow = 0.8 * emberGain(p) * (1 + 2 * unstable * unstable)
+  s.heat = EMBER_START.whiteDwarf * (1 + 2.2 * unstable * unstable)
+  s.glow = 0.9 * emberGain(p) * (1 + 2 * unstable * unstable)
   s.shed = 0.55 + 0.45 * unstable
+  s.stress = unstable
   s.burst = (p - ends.whiteDwarf) / 0.035
   if (y < 1e17) whiteDwarfThermal(y, s.thermal)
   else s.thermal.copy(NO_HEAT)
 }
 
-function runawayFrame(body: typeof blackHole, from: number, end: number, brightness: number) {
+function runawayFrame(body: typeof blackHole, from: number, end: number, brightness: number, start: number) {
   return (p: number, s: BodyState) => {
     if (offStage(p, from, s)) return
     const f = massFraction(body, yearsAt(p))
+    s.stress = smoothstep(0.12, 0.75, 1 - f)
     s.radius = f * growIn(p, from)
-    s.heat = f > 0 ? 1 / f : 1
+    const heating = f > 0 ? 1 / f : 1
+    s.heat = start * heating
     // Colour tracks the true heating; brightness is compressed so the end stays readable.
-    s.glow = brightness * emberGain(p) * Math.min(s.heat, 14) ** 0.25
-    s.shed = Math.min(1, 0.35 + 0.12 * s.heat)
+    s.glow = brightness * emberGain(p) * Math.min(heating, 14) ** 0.25
+    s.shed = Math.min(1, 0.35 + 0.12 * heating)
     s.burst = (p - end) / 0.024
   }
 }
 
-const blackHoleFrame = runawayFrame(blackHole, APPEARS.blackHole, ends.blackHole, 0.95)
-const neutronStarFrame = runawayFrame(neutronStar, APPEARS.neutronStar, ends.neutronStar, 0.75)
+const blackHoleFrame = runawayFrame(blackHole, APPEARS.blackHole, ends.blackHole, 0.95, EMBER_START.blackHole)
+const neutronStarFrame = runawayFrame(neutronStar, APPEARS.neutronStar, ends.neutronStar, 1.1, EMBER_START.neutronStar)
 
 function moonFrame(p: number, s: BodyState) {
   if (offStage(p, APPEARS.moon, s)) return
   const f = massFraction(moon, yearsAt(p))
   s.radius = MOON_R * Math.cbrt(f) * growIn(p, APPEARS.moon)
-  s.heat = 1
+  s.heat = EMBER_START.cold
   s.glow = 0.55 * emberGain(p)
   s.shed = 0.7
   s.burst = (p - ends.moon) / 0.03
@@ -128,11 +132,11 @@ function helmetFrame(p: number, s: BodyState) {
   if (offStage(p, APPEARS.moon, s)) return
   const f = massFraction(human, yearsAt(p))
   s.radius = HELMET_R * Math.cbrt(f) * growIn(p, APPEARS.moon)
-  s.heat = 1
+  s.heat = EMBER_START.cold
   s.glow = 0.55 * emberGain(p)
   s.shed = 0.6
   s.burst = (p - ends.human) / 0.03
-  emberColor(1, ringMaterial.uniforms.uEmber.value, s.glow)
+  emberColor(EMBER_START.cold, ringMaterial.uniforms.uEmber.value, s.glow)
 }
 
 // The glowing Moon behind the helmet lights its back edge, fading as the Moon shrinks.
@@ -140,27 +144,41 @@ const toMoon = new Vector3(...MOON).sub(new Vector3(...HELMET)).normalize()
 function moonlight(p: number, dir: Vector3, color: Color) {
   const f = massFraction(moon, yearsAt(p))
   dir.copy(toMoon)
-  emberColor(1, color, 0.9 * emberGain(p) * f ** (2 / 3))
+  emberColor(EMBER_START.cold, color, 0.9 * emberGain(p) * f ** (2 / 3))
 }
 
-// Styles (constants so effects in Body do not re-run).
-const BH_GLOW = { core: 0.3, falloff: 0.2, haze: 0.1, ring: 0.6, ringRadius: 1.2, ringWidth: 0.14 }
-const NS_GLOW = { core: 0.6, falloff: 0.12, haze: 0.1 }
-const WD_GLOW = { core: 0.5, falloff: 0.15, haze: 0.12 }
-const MOON_GLOW = { core: 0.35, falloff: 0.05, haze: 0.06 }
-const HELMET_GLOW = { core: 0.3, falloff: 0.08, haze: 0.05 }
+// Styles (constants so effects in Body do not re-run). Each body glows and
+// sheds in its own way: the black hole is a razor-thin ring of light around
+// a shadow, the neutron star a bare shining surface in a fast wind, the white
+// dwarf a dim crystal in slow mist, the Moon and the helmet cold, shedding dust.
+const BH_GLOW = { edge: 2.4, edgeWidth: 0.014, core: 0.45, falloff: 0.11, haze: 0.07, wisps: 0.75, flow: 0.06 }
+const NS_GLOW = { edge: 0.5, edgeWidth: 0.02, core: 0.3, falloff: 0.07, haze: 0.05, wisps: 0.5, flow: 0.09 }
+const WD_GLOW = { core: 0.16, falloff: 0.1, haze: 0.05, wisps: 0.5, flow: 0.03, thermal: 3 }
+const MOON_GLOW = { core: 0.1, falloff: 0.03, haze: 0.02, wisps: 0.8, flow: 0.02 }
+const HELMET_GLOW = { core: 0.09, falloff: 0.05, haze: 0.015, wisps: 0.8, flow: 0.02 }
 // About half of what a black hole makes falls back in (Wondrak+ 2023 capture cone).
-const BH_SHED = { count: 3000, inward: 0.45, spawn: 1.2, reach: 2.6, rate: 0.09, size: 0.022 }
-const NS_SHED = { count: 3000, spawn: 1.02, reach: 2.4, rate: 0.08, size: 0.022 }
-const WD_SHED = { count: 3000, spawn: 1.02, reach: 2, rate: 0.05, size: 0.02 }
-const MOON_SHED = { count: 4000, spawn: 1.01, reach: 0.9, rate: 0.03, size: 0.01, brightness: 1.2 }
-const HELMET_SHED = { count: 1500, spawn: 1.03, reach: 1.6, rate: 0.04, size: 0.02, brightness: 1.3 }
-// High-energy bursts for the compact objects, soft ones for the Moon and the helmet.
-const BH_BURST = { count: 4000, reach: 9, color: [0.75, 0.85, 1] as [number, number, number], brightness: 1.1, flash: 2.5, size: 0.05 }
-const NS_BURST = { count: 5000, reach: 7, color: [0.8, 0.88, 1] as [number, number, number], brightness: 0.8, flash: 2, size: 0.04 }
-const WD_BURST = { count: 6000, reach: 14, color: [1, 0.92, 0.8] as [number, number, number], brightness: 0.9, flash: 2, size: 0.07 }
-const MOON_BURST = { count: 3000, reach: 12, color: [1, 0.55, 0.3] as [number, number, number], brightness: 0.45, flash: 0.6, size: 0.1 }
-const HELMET_BURST = { count: 1500, reach: 1.4, color: [1, 0.6, 0.35] as [number, number, number], brightness: 1, flash: 0.8, size: 0.012 }
+const BH_SHED = { count: 3000, inward: 0.45, spawn: 1.18, reach: 2.6, rate: 0.09, size: 0.02 }
+const NS_SHED = { count: 3000, spawn: 1.01, reach: 3.2, rate: 0.14, ease: 1.7, size: 0.016, brightness: 1.8 }
+const WD_SHED = { count: 3000, spawn: 1.01, reach: 1.6, rate: 0.035, ease: 0.7, size: 0.018 }
+const MOON_SHED = { count: 4000, spawn: 1.005, reach: 0.5, rate: 0.02, ease: 0.6, size: 0.008, brightness: 1 }
+const HELMET_SHED = { count: 1500, spawn: 1.02, reach: 1.2, rate: 0.03, ease: 0.6, size: 0.016, brightness: 1.1 }
+// Compact objects end in a flash of high-energy particles with a blast wave
+// (Falcke+ 2025). The Moon and the helmet never explode: they thin out.
+type Rgb = [number, number, number]
+const BH_BURST = { count: 4000, reach: 9, color: [0.75, 0.85, 1] as Rgb, brightness: 1.1, flash: 8, ring: 0.9, size: 0.05 }
+const NS_BURST = { count: 5000, reach: 7, color: [0.8, 0.88, 1] as Rgb, brightness: 0.8, flash: 4, ring: 1.2, size: 0.04 }
+const WD_BURST = { count: 6000, reach: 14, color: [1, 0.92, 0.8] as Rgb, brightness: 0.9, flash: 10, ring: 1.5, size: 0.07 }
+const MOON_BURST = { count: 3000, reach: 12, color: [1, 0.55, 0.3] as Rgb, brightness: 0.3, flash: 0.2, ring: 0, size: 0.1 }
+const HELMET_BURST = { count: 1500, reach: 1.4, color: [1, 0.6, 0.35] as Rgb, brightness: 0.8, flash: 0.15, ring: 0, size: 0.012 }
+
+// The black hole and the neutron star bend the light of the sky behind them.
+// The black sphere we draw is the hole's shadow, 2.6 Schwarzschild radii
+// wide; the neutron star is 3 of its own across (R = 6 GM/c^2).
+const scratch: BodyState = { radius: 0, heat: 1, glow: 0, shed: 0, burst: -1, stress: 0, thermal: new Color() }
+function radiusAt(frame: (p: number, s: BodyState) => void, p: number) {
+  frame(p, scratch)
+  return scratch.radius
+}
 
 // Turned three-quarters away from the camera, drifting.
 const helmetFacing = add(HELMET, yaw([1.5, 0.15, 0.45], TURN.moon))
@@ -202,6 +220,11 @@ function planeShot(seed: number, at: number, distance: number, sideways: number)
 
 const HELMET_VIEW = yaw([0.8, 0.35, 1.3], TURN.moon)
 
+const LENSES: Lens[] = [
+  { position: BH, rs: (p) => radiusAt(blackHoleFrame, p) / 2.6 },
+  { position: NS, rs: (p) => radiusAt(neutronStarFrame, p) / 3 },
+]
+
 const SHOTS: Shot[] = [
   // Close on the newborn white dwarf inside its nebula, then back to see the
   // sky, then in again as the stars die behind it.
@@ -224,7 +247,7 @@ const SHOTS: Shot[] = [
   {
     at: 0.761,
     target: HALO_CENTER,
-    position: add(HALO_CENTER, [HALO_RADIUS * 1.6, HALO_RADIUS * 0.7, HALO_RADIUS * 2.2]),
+    position: add(HALO_CENTER, [HALO_RADIUS * 1.3, HALO_RADIUS * 0.6, HALO_RADIUS * 1.8]),
     minDistance: 100,
     maxDistance: 8000,
   },
@@ -281,11 +304,12 @@ function Scene() {
 
   return (
     <>
-      <Sky seed={sessionSeed} material={sky} band={band} emberGain={emberGain} />
+      <Sky seed={sessionSeed} material={sky} band={band} emberGain={emberGain} lenses={LENSES} />
       <DistantGalaxies />
       <Nebula seed={sessionSeed} center={WD} noise={noise} />
       <Body
         kind="white-dwarf"
+        noise={noise}
         seed={deriveSeed(sessionSeed, 'wd')}
         position={WD}
         frame={whiteDwarfFrame}
@@ -297,6 +321,7 @@ function Scene() {
       />
       <Body
         kind="black-hole"
+        noise={noise}
         seed={deriveSeed(sessionSeed, 'bh')}
         position={BH}
         frame={blackHoleFrame}
@@ -306,6 +331,7 @@ function Scene() {
       />
       <Body
         kind="neutron-star"
+        noise={noise}
         seed={deriveSeed(sessionSeed, 'ns')}
         position={NS}
         frame={neutronStarFrame}
@@ -317,6 +343,7 @@ function Scene() {
       />
       <Body
         kind="moon"
+        noise={noise}
         seed={deriveSeed(sessionSeed, 'moon')}
         position={MOON}
         frame={moonFrame}
@@ -328,6 +355,7 @@ function Scene() {
       />
       <Body
         kind="helmet"
+        noise={noise}
         seed={deriveSeed(sessionSeed, 'helmet')}
         position={HELMET}
         frame={helmetFrame}

@@ -1,19 +1,26 @@
 import { crossed, db, filter, gain, glide, noise, noiseBuffer, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
-import { resonance, rumble, wind } from '../../engine/audio/textures'
+import { crackle, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { clamp, keyframes, lerp, smoothstep } from '../../engine/mapping'
 import { sessionSeed } from '../../engine/route'
-import { chanceEnded, EDGE_IN, END_YEARS, FREEZE, GONE, yearsAt, yearsPerSecond } from './model'
+import { chanceEnded, EDGE_IN, FREEZE, GONE, planetPeriodYears, SYSTEM, yearsAt, yearsLeft, yearsPerSecond } from './model'
 import { FOAM_RADIUS, foamVisibility, makeBubbles } from './Multiverse'
 
-// A warm, slowly breathing chord of resonating air for the living galaxy,
-// with a soft wooden tick for every day that passes, turning into a rushing
-// wind as the film speeds up. A sour singing-glass shimmer for the bubble
-// universes, one struck glass note per bubble as it forms, and a falling hiss
-// as the cutoff comes down. As the odds climb to 50% a low tritone and a
-// ground rumble grow under the chord and its major third sinks to minor.
-// At the freeze everything stops in the same instant, reverb tail included:
-// silence. The edge brings back only one faint, flat tone, which ends when
+// The film is a time-lapse, and its sound is the world's own clocks. At one
+// hour a second a wooden clock ticks the hours over a warm chord of resonating
+// air, with the faint radio crackle of the planet's lightning. As time speeds
+// up the ticks run together into a whir that climbs out of hearing, then the
+// planet's days do the same, then its years: three wheels spinning up, over a
+// rising wind. A sour singing-glass shimmer for the bubble universes, one
+// struck glass note per bubble as it forms, and a falling hiss as the cutoff
+// comes down. As the odds climb to 50% a low tritone and a ground rumble grow
+// under the chord and its major third sinks to minor.
+//
+// Then the wheels spin back down, years, days, hours, into single ticks, and
+// the dread drains away: the last five seconds are the calmest of the film, a
+// clock ticking once a second under a chord that has found its major third
+// again. The sixth tick never comes. Everything stops on its beat, reverb
+// tail included. Silence, then one flat tone for the edge, which ends when
 // the edge reaches the viewer.
 
 const level = (points: [number, number][]) => {
@@ -21,19 +28,35 @@ const level = (points: [number, number][]) => {
   return (p: number) => db(curve(p))
 }
 
-const padLevel = level([[0, -70], [0.012, -15], [0.1, -15], [0.25, -16], [0.29, -24], [0.46, -25], [0.5, -20], [0.6, -18], [FREEZE, -15]])
-const padCutoff = keyframes([[0, 1400], [0.1, 2200], [0.26, 2200], [0.3, 900], [0.47, 700], [0.52, 1100], [FREEZE, 1300]])
+const HOURS_PER_YEAR = 365.25 * 24
+
+const padLevel = level([[0, -70], [0.012, -17], [0.1, -15], [0.25, -16], [0.29, -24], [0.46, -25], [0.5, -20], [0.6, -18], [0.69, -16], [FREEZE, -14.5]])
+const padCutoff = keyframes([[0, 1400], [0.1, 2200], [0.26, 2200], [0.3, 900], [0.47, 700], [0.52, 1100], [0.68, 1300], [0.72, 1800]])
 const cutoffLevel = level([[0.355, -80], [0.37, -27], [0.445, -24], [0.47, -36], [0.5, -80]])
 const cutoffFreq = keyframes([[0.36, 2600], [0.445, 320]])
-const lateDread = level([[0.55, -80], [0.62, -40], [FREEZE, -30]])
-const edgeLevel = level([[EDGE_IN, -60], [EDGE_IN + 0.03, -42], [GONE, -33]])
+const lateDread = level([[0.55, -80], [0.62, -40], [0.67, -31], [0.715, -46]])
+const edgeLevel = level([[EDGE_IN, -60], [EDGE_IN + 0.03, -40], [0.9, -33], [GONE, -26]])
 
 /** Chance time has ended, as 0..1 of the way to even odds. */
 const odds = (p: number) => clamp(chanceEnded(yearsAt(p) / 1e9) / 0.5)
-/** log10 of film speed in years per second (one day per second is -2.56). */
-const rateLog = (p: number) => Math.log10(Math.max(yearsPerSecond(p), 1e-3))
-/** Film days since the start (or before the end), small enough to stay exact. */
-const filmDays = (p: number) => (p > 0.5 ? yearsAt(p) - END_YEARS : yearsAt(p)) * 365.25
+/** log10 of film speed in years per second (one hour per second is -3.94). */
+const rateLog = (p: number) => Math.log10(Math.max(yearsPerSecond(p), 1e-5))
+/** Film hours since the start (or before the end), small enough to stay exact. */
+const filmHours = (p: number) => (p > 0.5 ? -yearsLeft(p) : yearsAt(p)) * HOURS_PER_YEAR
+/** 1 while the camera is with the planet. */
+const atPlanet = (p: number) => 1 - smoothstep(0.055, 0.085, p) + smoothstep(0.6, 0.63, p)
+/** The last seconds, once time has slowed back to an hour a second. */
+const calm = (p: number) => smoothstep(0.68, 0.715, p)
+
+/**
+ * How loud a wheel turning `hz` times a second is: single beats below about
+ * 5 Hz are left to the ticks, a whir from there up, gone above hearing.
+ * Level falls as it speeds up, since the clicks pile up.
+ */
+function whirLevel(hz: number) {
+  if (hz < 4 || hz > 7000) return 0
+  return (smoothstep(4, 12, hz) * (1 - smoothstep(Math.log(1400), Math.log(7000), Math.log(hz)))) / Math.sqrt(Math.max(hz, 16) / 16)
+}
 
 export const sound: SoundtrackFactory = (ctx, out) => {
   const sources: Stoppable[] = []
@@ -92,6 +115,41 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   const windLevel = layer(0.8)
   rush.out.connect(windLevel)
 
+  // ---- the world's wheels: one click per turn, rung through a body. Slow,
+  // it is a beat; fast, a whir whose pitch is the number of turns a second.
+  const wheel = (turnsPerYear: number, body: readonly (readonly [number, number, number])[], loudness: number) => {
+    const turns = keep(oscillator(ctx, 'sawtooth', 1))
+    // All that is left of a sawtooth above its pitch is the jump: a click.
+    const click = filter(ctx, 'highpass', 900, 0.7)
+    const whir = layer(0.7)
+    turns.connect(click)
+    for (const [hz, q, amount] of body) click.connect(filter(ctx, 'bandpass', hz, q)).connect(gain(ctx, amount)).connect(whir)
+    return (p: number) => {
+      const hz = yearsPerSecond(p) * turnsPerYear
+      glide(ctx, turns.frequency, clamp(hz, 0.5, 8000), 0.05)
+      glide(ctx, whir.gain, whirLevel(hz) * loudness, 0.08)
+    }
+  }
+  const WOOD = [[820, 30, 9], [2180, 24, 4], [205, 12, 5]] as const
+  const wheels = [
+    wheel(HOURS_PER_YEAR, WOOD, db(-12)),
+    // The planet turning: a deeper, hollow body.
+    wheel(1 / SYSTEM.dayYears, [[130, 9, 9], [392, 14, 6], [1175, 20, 2.5]], db(-10)),
+    // The planet circling its star: bright and glassy.
+    wheel(1 / planetPeriodYears, [[587, 40, 7], [1568, 50, 5], [3520, 40, 2]], db(-13)),
+  ]
+
+  // ---- the planet: the weight of something huge and close, and the radio
+  // crackle of its lightning (real giants' storms are heard this way)
+  const body = layer(1)
+  const mass = keep(rumble(ctx, 75))
+  mass.out.gain.value = 1
+  mass.out.connect(body)
+  const sferics = layer(0.9)
+  const strikes = keep(crackle(ctx, 4200))
+  strikes.out.gain.value = 1
+  strikes.out.connect(filter(ctx, 'highpass', 1800, 0.7)).connect(sferics)
+
   // ---- the bubble foam: a sour, fluttering cluster of singing glass
   const shimmer = layer(0.3)
   const flutter = gain(ctx, 0.7)
@@ -121,26 +179,26 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   ground.out.connect(uneaseFilter)
   drift(0.4, 90, uneaseFilter.frequency)
 
-  // ---- the last stretch: a thin high minor ninth, glass barely sounding
+  // ---- the slowing: a thin high minor ninth, glass barely sounding
   const dread = layer(0.5)
   const ninth = keep(resonance(ctx, [1244.51, 1248.9], { q: 220, tilt: 0, drift: 0.3 }))
   ninth.out.gain.value = 1.2
   ninth.out.connect(dread)
 
-  // ---- after the end: one flat tone, no reverb, no movement
+  // ---- after the end: one flat tone, no reverb, no movement, and over it
+  // the thin ringing that ears make up when there is nothing to hear
   const edgeGate = ctx.createGain()
   edgeGate.gain.value = 0
   edgeGate.connect(out)
   const edge = ctx.createGain()
   edge.gain.value = 0
   edge.connect(edgeGate)
-  keep(oscillator(ctx, 'sine', 110)).connect(edge)
-  const edgeOctave = ctx.createGain()
-  edgeOctave.gain.value = 0.25
-  keep(oscillator(ctx, 'sine', 220)).connect(edgeOctave).connect(edge)
+  for (const [hz, amount] of [[55, 0.9], [110, 1], [220, 0.2], [5274, 0.07]]) {
+    keep(oscillator(ctx, 'sine', hz)).connect(gain(ctx, amount)).connect(edge)
+  }
 
-  /** A soft wooden tick for one passing day: a click ringing two wooden modes. */
-  const tick = (gain: number) => {
+  /** One passing hour: a click ringing a small wooden body, tick and tock a tone apart. */
+  const tick = (gain: number, tock: boolean) => {
     const t = ctx.currentTime
     const env = ctx.createGain()
     env.gain.value = gain
@@ -154,10 +212,10 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     strike.gain.setValueAtTime(1, t)
     strike.gain.exponentialRampToValueAtTime(1e-4, t + 0.006)
     click.connect(strike)
-    for (const [f, q, g] of [[820, 30, 9], [2180, 24, 4], [205, 12, 5]] as const) {
+    for (const [f, q, g] of WOOD) {
       const mode = ctx.createBiquadFilter()
       mode.type = 'bandpass'
-      mode.frequency.value = f * (0.98 + 0.04 * Math.random())
+      mode.frequency.value = f * (tock ? 0.86 : 1) * (0.99 + 0.02 * Math.random())
       mode.Q.value = q
       const level = ctx.createGain()
       level.gain.value = g
@@ -223,10 +281,12 @@ export const sound: SoundtrackFactory = (ctx, out) => {
 
       if (alive) {
         const u = odds(p)
+        const rest = calm(p)
         glide(ctx, pad.gain, padLevel(p), 0.4)
-        glide(ctx, padFilter.frequency, padCutoff(p) * lerp(1, 0.7, u), 0.4)
-        // The chord's major third sinks to minor as the odds near even.
-        const third = lerp(185, 174.61, smoothstep(0.55, 1, u))
+        glide(ctx, padFilter.frequency, padCutoff(p) * lerp(1, 0.7, u * (1 - rest)), 0.4)
+        // The chord's major third sinks to minor as the odds near even, and
+        // finds its way back for the last quiet seconds.
+        const third = lerp(185, 174.61, smoothstep(0.55, 1, u) * (1 - rest))
         for (const osc of thirds) glide(ctx, osc.frequency, third, 1)
         air.pitch(THIRD, third, 1)
 
@@ -234,20 +294,27 @@ export const sound: SoundtrackFactory = (ctx, out) => {
         const speed = smoothstep(-1.8, 1.5, r)
         glide(ctx, windLevel.gain, speed * db(-15) * (1 - 0.6 * foamVisibility(p)), 0.3)
         rush.pitch(160 * 14 ** clamp((r + 2.56) / 10.9))
+        for (const turn of wheels) turn(p)
+
+        const near = atPlanet(p)
+        glide(ctx, body.gain, near * db(-21) * lerp(1, 0.45, rest), 0.6)
+        // Lightning can be told apart up to a few days a second (as on screen).
+        const hoursPerSecond = yearsPerSecond(p) * HOURS_PER_YEAR
+        glide(ctx, sferics.gain, near * (1 - smoothstep(24, 240, hoursPerSecond)) * db(-31), 0.3)
 
         glide(ctx, shimmer.gain, foamVisibility(p) * db(-19), 0.4)
         glide(ctx, cutoff.gain, cutoffLevel(p), 0.3)
         glide(ctx, cutBand.frequency, cutoffFreq(p), 0.3)
-        // The tritone grows with the odds, then keeps growing to the very end.
-        const late = smoothstep(0.585, FREEZE, p)
-        glide(ctx, unease.gain, u ** 1.5 * db(lerp(-23, -17, late)), 0.5)
+        // The tritone grows with the odds and through the slowing, then lets go.
+        const slowing = smoothstep(0.585, 0.66, p)
+        glide(ctx, unease.gain, u ** 1.5 * db(lerp(-23, -17, slowing)) * (1 - 0.88 * rest), 0.5)
         glide(ctx, dread.gain, lateDread(p), 0.5)
 
         if (playing && p - prev < 0.02 && p > prev) {
-          // One tick per film day, while they are still countable.
-          const perSecond = yearsPerSecond(p) * 365.25
-          if (perSecond < 6 && Math.floor(filmDays(p)) !== Math.floor(filmDays(prev))) {
-            tick(db(-15) * (1 - smoothstep(2, 6, perSecond)))
+          // One tick per film hour, while they are still countable.
+          const hour = Math.floor(filmHours(p))
+          if (hoursPerSecond < 14 && hour !== Math.floor(filmHours(prev))) {
+            tick(db(-13) * (1 - smoothstep(5, 14, hoursPerSecond)), (hour & 1) === 1)
           }
           for (const b of bubbles) {
             if (crossed(prev, p, b.birth)) plink(b.radius, clamp(b.center[0] / FOAM_RADIUS, -0.8, 0.8))

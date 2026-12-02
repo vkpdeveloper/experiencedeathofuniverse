@@ -1,6 +1,6 @@
 import type { Group, ShaderMaterial } from 'three'
 import { Vector3 } from 'three'
-import { keyframes, smoothstep } from '../../engine/mapping'
+import { invLerp, keyframes, smoothstep } from '../../engine/mapping'
 import { au, earthRadius } from '../../engine/physics/constants'
 import { galaxyStarPosition, orbitPosition, stretchOf } from './motion'
 import {
@@ -10,6 +10,7 @@ import {
   KPC,
   logDtAt,
   P_PLANCK,
+  progressOf,
   secondsLeft,
   PLANETS,
   RIP_FACTOR,
@@ -113,14 +114,27 @@ const zoomAfterWeb = keyframes([
   [1, -15],
 ])
 
-// At the very end the view shrinks with the horizon around the one quark at
-// the centre, until the last Planck time; then the horizon closes on it.
-const END_TRACK = 0.97
+// From the nucleus on the view follows the horizon down around the one quark
+// at the centre, so the red edge stays on screen. Once the horizon comes
+// inside the frame it is held there: it squeezes steadily while the nucleus
+// and then the quarks are swallowed, and snaps shut on the last quark at the
+// Planck time.
+export const END_CAMERA = [5, 3, 13] as const
+const END_DISTANCE = Math.hypot(...END_CAMERA)
+const TAN_HALF_FOV = Math.tan((55 / 2) * (Math.PI / 180)) // the Stage camera
+const END_TRACK = 0.964
 const endState: Cosmos = { dt: 0, a: 1, hubble: 0, horizon: 0 }
-// In the last instants the view widens a little faster than the horizon
-// shrinks, so the red edge closes in on the quark on screen too.
-const endView = (p: number) =>
-  Math.log10(cosmosAt(secondsLeft(Math.min(p, P_PLANCK)), endState).horizon) - 0.1 + 0.7 * smoothstep(0.975, 0.998, p)
+/**
+ * log10 of the view that keeps the horizon just inside the short side of a
+ * `width / height` screen, shrinking as the real seconds to the end run out.
+ */
+function endView(p: number, shape: number) {
+  const fit = END_DISTANCE * Math.sin(Math.atan(TAN_HALF_FOV * Math.min(1, shape)))
+  const u = invLerp(progressOf(END_TRACK), progressOf(P_PLANCK), progressOf(p))
+  const size = 1.05 * 10 ** (-0.5 * u ** 1.5 - 2.2 * u ** 24)
+  const { horizon } = cosmosAt(secondsLeft(Math.min(p, P_PLANCK)), endState)
+  return Math.log10(horizon / (fit * size))
+}
 
 /** Pans toward the next frame before diving into it. */
 const DIVES: [start: number, end: number][] = [
@@ -130,6 +144,7 @@ const DIVES: [start: number, end: number][] = [
 ]
 
 export const frame = {
+  /** Story position (physics.ts), not the player's progress. */
   p: 0,
   dt: 0,
   logDt: 0,
@@ -157,8 +172,7 @@ export function updateFrame(p: number, width: number, height: number, pixelRatio
   cosmosAt(p >= 1 ? 0 : frame.dt, frame.cosmos)
   if (p <= OPENING_END) frame.logView = opening(p)
   else if (p <= WEB_END) frame.logView = webView(p)
-  else if (p < END_TRACK) frame.logView = zoomAfterWeb(p)
-  else frame.logView = Math.min(zoomAfterWeb(p), endView(p))
+  else frame.logView = zoomAfterWeb(p)
   // Round subjects are framed for the short side of the screen: pull back on
   // narrow screens once the Earth fills the frame, and move in on wide ones,
   // where the Sun, the Earth and the nucleus would otherwise look small.
@@ -169,6 +183,7 @@ export function updateFrame(p: number, width: number, height: number, pixelRatio
   const onSun = p > DIVES[0][1] && p < SOLAR_END ? 0.7 : 0
   const wide = Math.max(onSun, onEarth - 0.5 * closeUp, nucleus)
   frame.logView += 0.45 * closeUp * Math.max(0, aspect) + wide * Math.min(0, aspect)
+  if (p > 0.95) frame.logView = Math.min(frame.logView, endView(p, width / height))
   frame.view = 10 ** frame.logView
   frame.resolution = [width, height]
   frame.pixelRatio = pixelRatio

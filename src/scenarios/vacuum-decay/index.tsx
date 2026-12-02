@@ -21,7 +21,8 @@ const scenario: Scenario = {
     { at: P.earth, title: 'Earth, unaware', fact: 'Maximum possible warning: 10⁻⁴² seconds.' },
     { at: P.lastSecond, title: 'The last second', fact: 'It crosses Earth in 43 milliseconds.' },
     { at: P.arrive, title: 'Gone', fact: 'Faster than any nerve can feel.' },
-    { at: 0.9, title: 'Forever', fact: 'Only galaxies beyond 16.7 billion light-years escape.' },
+    { at: P.far, title: 'Forever', fact: 'Only galaxies beyond 16.7 billion light-years escape.' },
+    { at: P.engulf, title: 'Somewhere', fact: 'It may have already begun.' },
   ],
   clock: (p) => {
     const s = vacuumState(p)

@@ -2,13 +2,14 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import { AdditiveBlending, Color, PlaneGeometry, ShaderMaterial } from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
-import { smoothstep } from '../../engine/mapping'
+import { clamp, lerp, smoothstep } from '../../engine/mapping'
 import { getProgress } from '../../engine/timeline'
-import { CENTRAL_BH_ETA, etaAt, FLASH_PROGRESS } from './model'
+import { etaAt, secondsSinceFlash, SHELL_SECONDS } from './model'
 
 /**
  * The central supermassive black hole, drawn only once it is the last thing
- * left: a faint marker, its final Hawking flash, and the shell of that light
+ * left: a cold point, its runaway heating at the very end (through red and
+ * white to blue), its final Hawking flash, and the shell of that light
  * spreading out and reddening into nothing. Sits at the centre of the merged
  * galaxy (the parent group's origin).
  */
@@ -20,8 +21,9 @@ export function LastLight() {
         uniforms: {
           uExtent: { value: 0.003 },
           uMarker: { value: 0 },
-          uRipple: { value: 0 },
-          uPhase: { value: 0 },
+          uHeat: { value: 0 },
+          uHotColor: { value: new Color() },
+          uGlare: { value: 0 },
           uFlash: { value: 0 },
           uShellRadius: { value: 0 },
           uShell: { value: 0 },
@@ -40,8 +42,9 @@ export function LastLight() {
         `,
         fragmentShader: /* glsl */ `
           uniform float uMarker;
-          uniform float uRipple;
-          uniform float uPhase;
+          uniform float uHeat;
+          uniform vec3 uHotColor;
+          uniform float uGlare;
           uniform float uFlash;
           uniform float uShellRadius;
           uniform float uShell;
@@ -50,18 +53,12 @@ export function LastLight() {
           varying vec2 vWorld;
           void main() {
             float d = length(vWorld);
-            vec3 col = vec3(0.62, 0.55, 1.0) * uMarker * (exp(-d * d / 2e-8) + 0.06 * exp(-d / 4e-4));
-            // Hawking radiation as a thin uneven haze leaking outward (the real
-            // glow is far too cold to see, so this is only a hint of it).
-            float ang = atan(vWorld.y, vWorld.x);
-            float r = d * 1800.0;
-            float wisps = 0.0;
-            for (int i = 0; i < 3; i++) {
-              float k = float(i);
-              wisps += (0.5 + 0.5 * sin(ang * (3.0 + 2.0 * k) + 1.7 * k + 0.6 * sin(r * (0.9 + 0.4 * k) - uPhase * (0.5 + 0.2 * k))))
-                * (0.5 + 0.5 * sin(r * (1.3 - 0.3 * k) - uPhase * (0.8 + 0.3 * k) + 2.1 * k + sin(ang * 2.0 + k)));
-            }
-            col += vec3(0.5, 0.45, 1.0) * uRipple * (0.25 + 0.5 * wisps) * exp(-d / 7e-4) * smoothstep(2e-5, 2e-4, d);
+            // A small sharp point, not a glow: there is nothing here to see by.
+            float point = exp(-d * d / 1.6e-9) + 0.035 * exp(-d / 3e-4);
+            vec3 tint = mix(vec3(0.5, 0.46, 1.0), uHotColor, min(uHeat, 1.0));
+            vec3 col = tint * (uMarker + uHeat) * point;
+            // Glare: grows only in the last seconds, as the point becomes too bright to look at.
+            col += tint * uGlare * exp(-d / 5e-4);
             col += vec3(0.8, 0.88, 1.0) * uFlash * (exp(-d * d / 1.5e-8) + 0.08 * exp(-d / 3e-4) + uBurst * exp(-d / 2.5e-3));
             // The last photons fly out as a hollow sphere. Seen from outside, a
             // glowing shell is a faint disc with a bright rim, because the line
@@ -90,23 +87,26 @@ export function LastLight() {
     const p = getProgress()
     const eta = etaAt(p)
     const u = material.uniforms
-    const d = eta - CENTRAL_BH_ETA
-    // Marker during the black hole era, brightening as the hole shrinks and heats.
-    const end = smoothstep(CENTRAL_BH_ETA - 0.6, CENTRAL_BH_ETA, eta) ** 3
-    u.uMarker.value = d < 0 ? smoothstep(21, 26, eta) * (0.5 + 4 * end) : 0
-    u.uRipple.value = u.uMarker.value * 0.2
-    // The haze streams out faster as the hole shrinks and heats up.
-    u.uPhase.value = p * 900 + 30 * end
-    u.uFlash.value = d < 0 ? 6 * end ** 4 : 6 * Math.exp(-(p - FLASH_PROGRESS) / 0.0015)
+    const t = secondsSinceFlash(p)
+    const before = t < 0
+    // The hole heats as it shrinks (T ~ 1/M). The true runaway takes an
+    // instant on this clock, so its last climb is spread over three seconds.
+    const heat = clamp(1 + t / 3) ** 3
+    const [hr, hg, hb] = blackbodyRgb(lerp(900, 36000, heat))
+    u.uHotColor.value.setRGB(hr, hg, hb)
+    u.uMarker.value = before ? 0.45 * smoothstep(21, 26, eta) * (1 - heat) : 0
+    u.uHeat.value = before ? 7 * heat : 0
+    u.uGlare.value = before ? 0.5 * heat * heat : 0
+    u.uFlash.value = before ? 0 : 7 * Math.exp(-t / 0.18)
     // For an instant the flash lights the whole empty view.
-    u.uBurst.value = d < 0 ? 0 : 0.5 * Math.exp(-(p - FLASH_PROGRESS) / 0.0008)
+    u.uBurst.value = before ? 0 : 0.9 * Math.exp(-t / 0.11)
     // The light of the final flash: a spreading shell, cooling as it redshifts.
-    const age = Math.max(p - FLASH_PROGRESS, 0) / 0.063
+    const age = Math.max(t, 0) / SHELL_SECONDS
     // It grows past the viewer near the end, so the last light washes over the view and is gone.
     const radius = 0.0045 * fit * age ** 0.6 * (1 + 2.5 * smoothstep(0.55, 1, age) ** 2)
     const [r, g, b] = blackbodyRgb(12000 / (1 + 16 * age))
     u.uShellColor.value.setRGB(r, g, b)
-    u.uShell.value = d < 0 ? 0 : 1.1 * Math.exp(-age * 1.5) * smoothstep(0, 0.03, age) * (1 - smoothstep(0.75, 1, age))
+    u.uShell.value = before ? 0 : 1.1 * Math.exp(-age * 1.5) * smoothstep(0, 0.03, age) * (1 - smoothstep(0.75, 1, age))
     u.uShellRadius.value = radius
     u.uExtent.value = Math.max(radius * 1.1, 0.012)
   })

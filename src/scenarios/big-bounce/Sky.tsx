@@ -24,6 +24,7 @@ export function Sky({ seed }: { seed: number }) {
           uGrain: { value: 0 },
           uRipples: { value: 0 },
           uDrift: { value: 0 },
+          uStretch: { value: 1 },
           uTime: { value: 0 },
           uSeed: { value: new Vector3((seed % 97) * 0.37, (seed % 89) * 0.41, (seed % 83) * 0.29) },
         },
@@ -43,6 +44,7 @@ export function Sky({ seed }: { seed: number }) {
           uniform float uGrain;
           uniform float uRipples;
           uniform float uDrift;
+          uniform float uStretch;
           uniform float uTime;
           uniform vec3 uSeed;
           varying vec3 vDir;
@@ -52,7 +54,8 @@ export function Sky({ seed }: { seed: number }) {
             vec3 q = d * 2.2 + uSeed + vec3(0.0, uDrift * 0.35, uTime * 0.004);
             float turb = fbm(q + 0.6 * vec3(fbm(q * 1.3 + 4.0), fbm(q * 1.3 - 2.0), 0.0));
             // Frozen ripples: fixed after inflation, like the fluctuations in the real CMB.
-            float ripples = fbm(d * 3.2 + uSeed * 1.7) * 0.8 + snoise(d * 12.0 + uSeed) * 0.2;
+            // During inflation they are drawn finer and grow to this size.
+            float ripples = fbm(d * 3.2 * uStretch + uSeed * 1.7) * 0.8 + snoise(d * 12.0 * uStretch + uSeed) * 0.2;
             float n = mix(turb, ripples, uRipples);
             // Exponential contrast: dark lanes between bright, hot filaments,
             // normalised so the average brightness stays near uLevel.
@@ -61,11 +64,12 @@ export function Sky({ seed }: { seed: number }) {
             // Quantum grain: a cellular web of geometry quanta.
             if (uGrain > 0.001) {
               vec2 f = cellular(d * 9.0 + uSeed + vec3(0.0, 0.0, uDrift * 0.05));
-              float edge = 1.0 - smoothstep(0.0, 0.07, f.y - f.x);
+              float edge = 1.0 - smoothstep(0.0, 0.04, f.y - f.x);
               vec2 f2 = cellular(d * 23.0 - uSeed);
               float edge2 = 1.0 - smoothstep(0.0, 0.05, f2.y - f2.x);
-              float shimmer = 0.75 + 0.25 * snoise(d * 5.0 + vec3(uTime * 0.15));
-              col += uColor * uGrain * (edge * 0.4 + edge2 * 0.16) * shimmer * (0.35 + uLevel);
+              // Seen in patches that come and go, not as a wallpaper over the whole sky.
+              float patches = smoothstep(-0.25, 0.45, snoise(d * 2.3 + vec3(uTime * 0.12) - uSeed));
+              col += uColor * uGrain * (edge * 0.2 + edge2 * 0.2) * patches * (0.3 + uLevel);
             }
             gl_FragColor = vec4(col, 1.0);
           }
@@ -94,6 +98,7 @@ export function Sky({ seed }: { seed: number }) {
     u.uGrain.value = look.skyGrain
     u.uRipples.value = look.skyRipples
     u.uDrift.value = look.skyDrift
+    u.uStretch.value = look.skyStretch
     u.uTime.value = state.clock.elapsedTime
     if (mesh.current) mesh.current.visible = look.skyLevel > 0.002 || look.skyGrain > 0.002
   })

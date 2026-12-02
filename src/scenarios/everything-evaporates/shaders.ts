@@ -1,4 +1,4 @@
-import { AdditiveBlending, Color, ShaderMaterial, Vector3 } from 'three'
+import { AdditiveBlending, Color, type Data3DTexture, ShaderMaterial, Vector3 } from 'three'
 
 // Shaders for the evaporating bodies. All of them include three's log-depth
 // chunks because the shared Stage uses a logarithmic depth buffer, so glows and
@@ -77,6 +77,25 @@ vec2 craterField(vec3 p) {
   }
   return vec2(best, size);
 }
+// Nearest points of a jittered grid: x = distance to the nearest, y = how far
+// from the wall between the two nearest cells (0 on the wall), zw = random
+// numbers of the nearest cell.
+vec4 cells(vec3 p) {
+  vec3 cell = floor(p);
+  float f1 = 9.0;
+  float f2 = 9.0;
+  vec2 id = vec2(0.0);
+  for (int x = -1; x <= 1; x++)
+  for (int y = -1; y <= 1; y++)
+  for (int z = -1; z <= 1; z++) {
+    vec3 c = cell + vec3(float(x), float(y), float(z));
+    vec3 h = fract(sin(vec3(dot(c, vec3(127.1, 311.7, 74.7)), dot(c, vec3(269.5, 183.3, 246.1)), dot(c, vec3(113.5, 271.9, 124.6)))) * 43758.5453);
+    float d = length(p - c - h);
+    if (d < f1) { f2 = f1; f1 = d; id = fract(h.xy * 13.7 + h.z); }
+    else if (d < f2) { f2 = d; }
+  }
+  return vec4(f1, f2 - f1, id);
+}
 `
 
 export type BodyKind = 'black-hole' | 'neutron-star' | 'white-dwarf' | 'moon' | 'helmet' | 'metal'
@@ -93,7 +112,12 @@ const KINDS: Record<BodyKind, number> = {
  * A solid body that glows from its own surface. `uEmber` is the curvature glow
  * (shown as a dim ember), `uThermal` ordinary heat glow (the young white
  * dwarf), `uKey` a faint light so shapes read, `uBack` light from a glowing
- * neighbour (the Moon behind the helmet).
+ * neighbour (the Moon behind the helmet), `uStress` how far the body has
+ * cracked open (0..1).
+ *
+ * The denser a body, the more power it makes (P ~ M rho^1.5), so each one
+ * glows differently: the neutron star's whole surface shines, the white dwarf
+ * glows from inside its crystal, the Moon and the helmet barely at all.
  */
 export function createBodyMaterial(kind: BodyKind, seed: number) {
   return new ShaderMaterial({
@@ -105,6 +129,7 @@ export function createBodyMaterial(kind: BodyKind, seed: number) {
       uKey: { value: 0.3 },
       uBackDir: { value: new Vector3(0, 0, -1) },
       uBack: { value: new Color(0, 0, 0) },
+      uStress: { value: 0 },
       uSeed: { value: seed % 97 },
     },
     vertexShader: /* glsl */ `
@@ -131,6 +156,7 @@ export function createBodyMaterial(kind: BodyKind, seed: number) {
       uniform float uKey;
       uniform vec3 uBackDir;
       uniform vec3 uBack;
+      uniform float uStress;
       uniform float uSeed;
       varying vec3 vObj;
       varying vec3 vNormal;
@@ -149,25 +175,55 @@ export function createBodyMaterial(kind: BodyKind, seed: number) {
         float gloss = 20.0;
         vec3 shineTint = vec3(1.0);
         vec3 reflection = vec3(0.0);
+        // Own glow: emit across the surface, plus limb where the glowing layer is seen edge-on.
+        vec3 emit = vec3(0.0);
+        float inner = 0.05;
+        float limb = 0.3;
         #if KIND == 0
           // Event horizon: perfectly black.
           gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
           return;
         #elif KIND == 1
-          // Neutron star: a smooth, cold iron crust with faint mottling.
-          float g = fbm(p * 5.0 + uSeed);
-          albedo = vec3(0.17, 0.16, 0.155) * (0.8 + 0.4 * g);
-          shine = 0.35;
-          gloss = 40.0;
-          emissivity = 0.8 + 0.4 * fbm(p * 2.5 - uSeed);
+          // Neutron star: an iron crust smoother than any mirror. Particles made
+          // inside are absorbed and re-emitted by the surface (Falcke+ 2025), so
+          // the whole disc glows; its gravity bends light enough to show part of
+          // the far side, which flattens the limb.
+          float g = fbm(p * 4.0 + uSeed);
+          // Starquakes: as it shrinks, the crust breaks along ragged faults,
+          // a few at first, and the hotter layer below shows through.
+          vec3 warp = vec3(snoise(p * 4.0 + uSeed), snoise(p * 4.0 - uSeed), snoise(p * 4.0 + 31.0)) * 0.16;
+          vec4 plate = cells(p * 2.3 + warp + uSeed);
+          float reveal = smoothstep(0.0, 0.2, uStress - 0.25 - 0.75 * (0.5 + 0.5 * snoise(p * 2.1 + uSeed)));
+          float crack = (1.0 - smoothstep(0.0, 0.014, plate.y)) * reveal;
+          albedo = vec3(0.16, 0.155, 0.15) * (0.85 + 0.3 * g);
+          shine = 0.6;
+          gloss = 90.0;
+          emit = uEmber * (0.3 + 0.1 * g + 0.06 * plate.z * reveal) + (uEmber + vec3(0.1, 0.2, 0.4) * length(uEmber)) * 2.2 * crack;
+          limb = 0.2;
+          inner = 0.0;
         #elif KIND == 2
-          // White dwarf, cooled to a black dwarf: crystallised carbon and oxygen.
+          // White dwarf, cooled to a black dwarf: one crystal of carbon and
+          // oxygen the size of the Earth. Its glow is seen through the facets,
+          // brightest looking straight in, with light leaking along the grain.
+          vec4 facet = cells(p * 15.0 + uSeed);
           float g = fbm(p * 3.0 + uSeed);
-          float facets = smoothstep(0.35, 0.5, abs(snoise(p * 9.0 + uSeed)));
-          albedo = vec3(0.3, 0.3, 0.31) * (0.8 + 0.35 * g + 0.15 * facets);
-          shine = 0.25;
-          gloss = 60.0;
-          emissivity = 0.75 + 0.5 * g;
+          vec3 tilt = vec3(facet.z, facet.w, fract(facet.z * 7.3 + facet.w * 3.1)) - 0.5;
+          n = normalize(n + 0.45 * tilt);
+          albedo = vec3(0.15, 0.165, 0.2) * (0.6 + 0.8 * facet.w) * (0.8 + 0.4 * g);
+          shine = 1.6;
+          gloss = 110.0;
+          shineTint = vec3(0.8, 0.9, 1.0);
+          float grain = 1.0 - smoothstep(0.0, 0.05, facet.y);
+          // The glow sits below the surface: sampled a little way in along
+          // the line of sight, so it shifts behind the facets as the view turns.
+          float fire = smoothstep(-0.35, 0.55, fbm((p - v * 0.3) * 2.4 - uSeed));
+          // When it turns unstable, fractures of light spread through it.
+          vec4 fault = cells(p * 2.2 - uSeed);
+          float reveal = smoothstep(0.0, 0.3, uStress * 1.5 - (0.5 + 0.5 * snoise(p * 1.1 - uSeed)));
+          float crack = (1.0 - smoothstep(0.0, 0.035, fault.y)) * reveal;
+          emit = uEmber * ((0.015 + 0.8 * pow(ndv, 2.6) * (0.4 + 0.6 * fire)) * (0.55 + 0.9 * facet.z) + 0.1 * grain * ndv + 3.0 * crack);
+          limb = 0.12;
+          inner = 0.0;
         #elif KIND == 3
           // The Moon: bright highlands, dark basalt seas, craters.
           float seas = smoothstep(0.05, 0.3, fbm(p * 1.4 + uSeed));
@@ -182,6 +238,8 @@ export function createBodyMaterial(kind: BodyKind, seed: number) {
           albedo = mix(highland, sea, seas) * (0.85 + 0.25 * grain) * (1.0 - bowl * 0.5 + rim * 0.6);
           // Darker ground radiates better (Kirchhoff), so the seas glow brighter.
           emissivity = 0.55 + 1.6 * (0.25 - albedo.g);
+          inner = 0.035;
+          limb = 0.22;
         #elif KIND == 4
           // Helmet: white hard shell with a gold-coated visor facing +z.
           // A wide oval visor wrapping round the front.
@@ -217,8 +275,7 @@ export function createBodyMaterial(kind: BodyKind, seed: number) {
         // Light from a glowing neighbour, wrapping round the edge.
         float back = max(dot(n, uBackDir) + 0.25, 0.0) / 1.25;
         col += uBack * back * (albedo + 0.15 * shine * shineTint);
-        // Own glow: brighter towards the limb where the glowing layer is seen edge-on.
-        col += uEmber * emissivity * (0.14 + 1.1 * fres);
+        col += uEmber * emissivity * (inner + limb * fres) + emit;
         // Thermal glow with mild limb darkening.
         col += uThermal * (0.55 + 0.45 * ndv);
         gl_FragColor = vec4(col, 1.0);
@@ -228,22 +285,28 @@ export function createBodyMaterial(kind: BodyKind, seed: number) {
 }
 
 /**
- * Camera-facing glow around a body. Radii are in units of the body radius.
- * `uRingRadius` puts a bright band where the glow is made (for a black hole,
- * just outside the horizon, around 1.15-1.25 horizon radii: Wondrak+ 2023).
+ * Camera-facing glow around a body. Radii are in units of the body's outline
+ * on screen (`uLimb` corrects for perspective, so 1 is exactly its edge).
+ * Three layers: a razor-thin `uEdge` at the outline (a black hole's photon
+ * ring: its glow is made at 1.15-1.25 horizon radii, Wondrak+ 2023, and
+ * strong lensing piles that light up at the shadow's edge), a `uCore` hugging
+ * the body, and a wide `uHaze`. The haze drifts outward in uneven wisps.
  */
-export function createGlowMaterial() {
+export function createGlowMaterial(noise: Data3DTexture) {
   return new ShaderMaterial({
     uniforms: {
+      uNoise: { value: noise },
       uColor: { value: new Color(1, 0.4, 0.1) },
       uRadius: { value: 1 },
+      uLimb: { value: 1 },
       uExtent: { value: 6 },
+      uEdge: { value: 0 },
+      uEdgeWidth: { value: 0.015 },
       uCore: { value: 0.6 },
       uFalloff: { value: 0.35 },
       uHaze: { value: 0.12 },
-      uRing: { value: 0 },
-      uRingRadius: { value: 1.2 },
-      uRingWidth: { value: 0.1 },
+      uWisps: { value: 0.6 },
+      uFlow: { value: 0.05 },
       uTime: { value: 0 },
     },
     vertexShader: /* glsl */ `
@@ -262,45 +325,95 @@ export function createGlowMaterial() {
       }
     `,
     fragmentShader: /* glsl */ `
+      precision highp sampler3D;
       #include <common>
       #include <logdepthbuf_pars_fragment>
+      uniform sampler3D uNoise;
       uniform vec3 uColor;
+      uniform float uLimb;
       uniform float uExtent;
+      uniform float uEdge;
+      uniform float uEdgeWidth;
       uniform float uCore;
       uniform float uFalloff;
       uniform float uHaze;
-      uniform float uRing;
-      uniform float uRingRadius;
-      uniform float uRingWidth;
+      uniform float uWisps;
+      uniform float uFlow;
       uniform float uTime;
       varying vec2 vR;
-      float hash3(vec3 p) {
-        p = fract(p * vec3(0.1031, 0.1030, 0.0973));
-        p += dot(p, p.yxz + 33.33);
-        return fract((p.x + p.y) * p.z);
+      void main() {
+        #include <logdepthbuf_fragment>
+        float r = length(vR) / uLimb;
+        float out_ = max(r - 1.0, 0.0);
+        float haze = uCore * exp(-out_ / uFalloff) + uHaze * exp(-out_ / (uFalloff * 6.0));
+        // Wisps drifting outward. Two copies of the noise slide out and
+        // cross-fade, so the pattern flows for ever without stretching. It
+        // is sampled across the screen, never around the circle, so it has
+        // no spokes or petals.
+        vec2 dir = vR / max(length(vR), 1e-4);
+        float ph = fract(uTime * uFlow);
+        float a = texture(uNoise, vec3(vR * 0.33 - dir * ph * 0.5, 0.21 + uTime * 0.004)).r;
+        float b = texture(uNoise, vec3(vR * 0.33 - dir * fract(ph + 0.5) * 0.5 + 0.37, 0.67 + uTime * 0.004)).r;
+        float wisp = smoothstep(0.3, 0.72, mix(b, a, 1.0 - abs(2.0 * ph - 1.0)));
+        haze *= mix(1.0, 0.3 + 1.5 * wisp, uWisps);
+        float g = haze + uEdge * exp(-out_ / uEdgeWidth) * step(1.0, r);
+        g *= 1.0 - smoothstep(uExtent * 0.7, uExtent, r * uLimb);
+        gl_FragColor = vec4(uColor * g, 1.0);
       }
-      float noise3(vec3 p) {
-        vec3 i = floor(p);
-        vec3 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y),
-          mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y),
-          f.z);
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  })
+}
+
+/**
+ * The flash of a final burst: a point of light with the wide skirts of glare,
+ * and the thin shell of its blast wave seen edge-on as a widening ring.
+ * `uAge` runs 0..1 over the burst; the quad's half-width is `uReach`.
+ */
+export function createFlashMaterial() {
+  return new ShaderMaterial({
+    uniforms: {
+      uColor: { value: new Color(1, 1, 1) },
+      uReach: { value: 10 },
+      uAge: { value: -1 },
+      uFlash: { value: 2 },
+      uRing: { value: 0.5 },
+    },
+    vertexShader: /* glsl */ `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      uniform float uReach;
+      varying vec2 vR;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        vR = position.xy * 2.0;
+        mv.xy += vR * uReach;
+        gl_Position = projectionMatrix * mv;
+        #include <logdepthbuf_vertex>
       }
+    `,
+    fragmentShader: /* glsl */ `
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      uniform vec3 uColor;
+      uniform float uAge;
+      uniform float uFlash;
+      uniform float uRing;
+      varying vec2 vR;
       void main() {
         #include <logdepthbuf_fragment>
         float r = length(vR);
-        float out_ = max(r - 1.0, 0.0);
-        float g = uCore * exp(-out_ / uFalloff) + uHaze * exp(-out_ / (uFalloff * 6.0));
-        float dr = (r - uRingRadius) / uRingWidth;
-        g += uRing * exp(-dr * dr);
-        // The glow is uneven and streams outward, like a corona, so it never
-        // reads as a drawn circle.
-        vec2 dir = vR / max(r, 1e-4);
-        float streams = noise3(vec3(dir * 2.6, r * 1.4 - uTime * 0.12)) * 0.65 + noise3(vec3(dir * 6.5 + 4.0, r * 3.5 - uTime * 0.22)) * 0.35;
-        g *= 0.35 + 1.3 * streams;
-        g *= 1.0 - smoothstep(uExtent * 0.7, uExtent, r);
+        float t = clamp(uAge, 0.0, 1.0);
+        float glare = uFlash * exp(-t * 14.0) * 0.004 / (r * r + 0.0006);
+        // The blast wave coasts outward and thins as it spreads.
+        float front = 0.92 * (1.0 - pow(1.0 - t, 2.5));
+        float width = 0.006 + 0.03 * t;
+        float d = (r - front) / width;
+        float ring = uRing * pow(1.0 - t, 2.0) * exp(-d * d) / (1.0 + 6.0 * front);
+        float inside = uRing * 0.12 * pow(1.0 - t, 3.0) * (1.0 - smoothstep(front * 0.4, front, r));
+        float g = (glare + ring + inside) * (1.0 - smoothstep(0.8, 1.0, r));
         gl_FragColor = vec4(uColor * g, 1.0);
       }
     `,
@@ -324,7 +437,9 @@ export function createShedMaterial() {
       uSpawn: { value: 1.02 },
       uReach: { value: 3 },
       uRate: { value: 0.08 },
+      uEase: { value: 1.3 },
       uDensity: { value: 1 },
+      uShadow: { value: 0 },
       uColor: { value: new Color(1, 0.4, 0.1) },
       uSize: { value: 0.025 },
       uViewportHeight: { value: 1000 },
@@ -341,7 +456,12 @@ export function createShedMaterial() {
       uniform float uSpawn;
       uniform float uReach;
       uniform float uRate;
+      // Below 1 the particles lift off quickly and slow (dust); above 1 they speed up as they go (a wind).
+      uniform float uEase;
       uniform float uDensity;
+      // 1 for a black hole: nothing in front of its shadow can be seen, because
+      // light from there is bent away from us.
+      uniform float uShadow;
       uniform float uSize;
       uniform float uViewportHeight;
       // Minimum sizes are in CSS pixels, so phones (dpr 3) see the same particles.
@@ -356,12 +476,14 @@ export function createShedMaterial() {
           r = mix(uSpawn, 1.0, phase);
           a = smoothstep(0.0, 0.15, phase) * (1.0 - phase);
         } else {
-          r = uSpawn + pow(phase, 1.3) * uReach;
+          r = uSpawn + pow(phase, uEase) * uReach;
           a = smoothstep(0.0, 0.08, phase) * pow(1.0 - phase, 2.0);
         }
         // Thin the stream when emission is weak.
         a *= step(fract(seed * 91.7), uDensity);
         vec4 mv = modelViewMatrix * vec4(dir * r * uRadius, 1.0);
+        vec3 fromCentre = mv.xyz - modelViewMatrix[3].xyz;
+        a *= 1.0 - uShadow * step(0.0, fromCentre.z) * (1.0 - smoothstep(1.0, 1.12, length(fromCentre.xy) / uRadius));
         gl_Position = projectionMatrix * mv;
         float px = uSize * uRadius * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
         float dim = clamp(px / (1.5 * uPixelRatio), 0.0, 1.0);

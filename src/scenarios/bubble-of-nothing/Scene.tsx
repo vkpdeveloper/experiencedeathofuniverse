@@ -6,14 +6,19 @@ import {
   Group,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
+  Matrix4,
   Mesh,
   PlaneGeometry,
   Quaternion,
   ShaderMaterial,
   SphereGeometry,
+  SRGBColorSpace,
+  TextureLoader,
   TorusGeometry,
+  Uniform,
   Vector3,
 } from 'three'
+import { Effect } from 'postprocessing'
 import { CinematicEffects } from '../../engine/CinematicEffects'
 import { smoothstep } from '../../engine/mapping'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
@@ -24,8 +29,15 @@ import { getProgress } from '../../engine/timeline'
 import { createGalaxyAtlas } from '../../engine/universe/galaxyAtlas'
 import { makeSpiralGalaxy, sampleStellarTemperature } from '../../engine/universe/makeGalaxy'
 import { useShots, type Shot } from '../../engine/useShots'
+// Earth by day: NASA Blue Marble, "Land_ocean_ice_2048.jpg" (Reto Stockli,
+// NASA Earth Observatory), public domain. Earth's city lights: NASA "Earth's
+// City Lights" (Craig Mayhew and Robert Simmon, NASA GSFC, from DMSP data),
+// public domain, reduced to grey. Both fetched from Wikimedia Commons.
+import dayUrl from './earth-day.jpg'
+import nightUrl from './earth-night.jpg'
 import { createEdgeUniforms } from './edgeGlsl'
 import {
+  createAirMaterial,
   createDeepFieldMaterial,
   createEarthMaterial,
   createEdgeSurfaceMaterial,
@@ -35,7 +47,7 @@ import {
   createSkyMaterial,
   createSunMaterial,
 } from './materials'
-import { DISK_SCALE_KPC, DURATION_SECONDS, kpc, P, R_KK, WEB_RADIUS_MPC, type Model, type Vec3 } from './model'
+import { AFTER_CAMERA, DISK_SCALE_KPC, DURATION_SECONDS, kpc, P, R_KK, WEB_RADIUS_MPC, type Model, type Vec3 } from './model'
 
 // Layers are placed around the view focus at the origin, at a scale of
 // state.V metres per unit. Layers far beyond the view are pulled in toward
@@ -43,6 +55,20 @@ import { DISK_SCALE_KPC, DURATION_SECONDS, kpc, P, R_KK, WEB_RADIUS_MPC, type Mo
 const MAX_LAYER_EXTENT = 1e7
 const LATTICE_EXTENT = 9 // in hidden-circle radii
 const LATTICE_SPACING = 0.8
+// Earth's air drawn as a shell this much larger than the ground. The real
+// blue layer is about half as deep; this is the least that shows on screen.
+const AIR_SCALE = 1.02
+// Longitude under the camera while Earth is on screen: Europe and Africa at night.
+const EARTH_FACING_LONGITUDE = (25 * Math.PI) / 180
+const EARTH_TILT = (23.4 * Math.PI) / 180
+
+/** Multiplies the finished picture by uFade, for holds on true black. */
+const fadeShader = /* glsl */ `
+  uniform float uFade;
+  void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+    outputColor = vec4(inputColor.rgb * uFade, inputColor.a);
+  }
+`
 
 function makeDeepFieldGeometry(model: Model) {
   const { web } = model
@@ -153,6 +179,11 @@ function placeLayer(group: Group | null, F: Vec3, V: number, unit: number, exten
   return vEff
 }
 
+// Far enough along the edge's path to stay outside it until Earth is gone,
+// and on Earth's night side, so the edge takes the day first and the lit
+// cities last.
+const EARTH_CAMERA = ({ side, n, gPerp }: Model) => v3([side, 3.0], [n, 1.0], [gPerp, 0.9])
+
 const v3 = (...terms: [Vec3, number][]): [number, number, number] => {
   const out: [number, number, number] = [0, 0, 0]
   for (const [v, k] of terms) for (let i = 0; i < 3; i++) out[i] += v[i] * k
@@ -170,6 +201,11 @@ export function BubbleScene({ model }: { model: Model }) {
   const res = useMemo(() => {
     const atlas = createGalaxyAtlas(sessionSeed)
     const toSun = new Vector3(...model.nSun).negate()
+    const loader = new TextureLoader()
+    const day = loader.load(dayUrl)
+    day.colorSpace = SRGBColorSpace
+    const night = loader.load(nightUrl)
+    for (const map of [day, night]) map.anisotropy = 8
     const lattice = createGridMaterial(edge)
     lattice.uniforms.uSpacing.value = LATTICE_SPACING
     lattice.uniforms.uExtent.value = LATTICE_EXTENT
@@ -213,8 +249,12 @@ export function BubbleScene({ model }: { model: Model }) {
       grid: lattice,
       sun: createSunMaterial(edge, false),
       sunMirror: createSunMaterial(edge, true),
-      earth: createEarthMaterial(edge, false, toSun),
-      earthMirror: createEarthMaterial(edge, true, toSun),
+      day,
+      night,
+      earth: createEarthMaterial(edge, false, toSun, day, night),
+      earthMirror: createEarthMaterial(edge, true, toSun, day, night),
+      air: createAirMaterial(edge, false, toSun),
+      airMirror: createAirMaterial(edge, true, toSun),
     }
   }, [edge, model])
 
@@ -229,6 +269,12 @@ export function BubbleScene({ model }: { model: Model }) {
     const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), new Vector3(...model.g))
     return q.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), model.spin))
   }, [model])
+
+  const fade = useMemo(() => {
+    const amount = new Uniform(1)
+    return { amount, effect: new Effect('Fade', fadeShader, { uniforms: new Map([['uFade', amount]]) }) }
+  }, [])
+  useEffect(() => () => fade.effect.dispose(), [fade])
 
   // Narrow (portrait) screens step back so the subject still fits across.
   const controls = useThree((t) => t.controls) as { autoRotateSpeed: number } | null
@@ -263,12 +309,28 @@ export function BubbleScene({ model }: { model: Model }) {
       // Far enough along the edge's path to stay outside it, even after a
       // few seconds of auto-rotation, until the Sun is gone.
       shot(P.sun, v3([side, 3.7], [n, 2.6], [gPerp, 1.0]), 1.4, 60),
-      // Far enough along the edge's path to stay outside it until Earth is gone.
-      shot(P.earth, v3([side, 3.0], [n, 1.0], [gPerp, 0.9]), 1.4, 60, 0.6),
-      shot(P.after, withLength(v3([n, 1], [side, 0.7], [up, 0.35]), 95), 40, 1500, 0.6),
+      shot(P.earth, EARTH_CAMERA(model), 1.4, 60, 0.6),
+      shot(P.dark, withLength(v3([n, 1], [side, 0.7], [up, 0.35]), AFTER_CAMERA), 40, 1500, 0.6),
     ]
   }, [model, fit])
   useShots(shots)
+
+  // Earth's pole leans 23.4 degrees toward the Sun (northern summer), and the
+  // globe is turned so the chosen longitude faces the camera.
+  const earthTurn = useMemo(() => {
+    const sunward = new Vector3(...model.nSun).negate()
+    const upright = new Vector3(...model.gPerp).addScaledVector(sunward, -sunward.dot(new Vector3(...model.gPerp))).normalize()
+    const pole = upright.multiplyScalar(Math.cos(EARTH_TILT)).addScaledVector(sunward, Math.sin(EARTH_TILT))
+    const facing = new Vector3(...EARTH_CAMERA(model))
+    facing.addScaledVector(pole, -facing.dot(pole)).normalize()
+    const east = new Vector3().crossVectors(pole, facing)
+    const cos = Math.cos(EARTH_FACING_LONGITUDE)
+    const sin = Math.sin(EARTH_FACING_LONGITUDE)
+    // three's sphere has longitude 0 on +x and 90 degrees east on -z.
+    const x = facing.clone().multiplyScalar(cos).addScaledVector(east, -sin)
+    const z = facing.clone().multiplyScalar(-sin).addScaledVector(east, -cos)
+    return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, pole, z))
+  }, [model])
 
   // Material pairs (direct and mirror) updated together each frame.
   const pairs = useMemo(
@@ -301,6 +363,9 @@ export function BubbleScene({ model }: { model: Model }) {
     // No drift while the camera waits just outside the edge for the Sun and
     // Earth: turning would carry it across, into the hole, and the view black.
     if (controls) controls.autoRotateSpeed = p >= P.toSun && p < P.after ? 0 : 0.25
+    // The edge reaches the viewer just after Earth: nothing to see, then the
+    // view from far away fades in. It ends inside the hole again.
+    fade.amount.value = p >= P.end ? 0 : p >= P.dark ? smoothstep(P.after, P.after + 0.022, p) : 1
 
     edge.uBOn.value = s.holeOn ? 1 : 0
     edge.uBN.value.set(...s.nF)
@@ -330,7 +395,7 @@ export function BubbleScene({ model }: { model: Model }) {
     // Sky from inside the galaxy, at infinity; only once we are near the Sun.
     // It fades in from ~300 pc out, a little early, so the last stretch to the
     // Sun flies through a starry sky instead of a black one.
-    const skyOpacity = p > P.sun - 0.04 && p < P.after ? smoothstep(20, 18.8, Math.log10(V)) : 0
+    const skyOpacity = p > P.sun - 0.04 && p < P.dark ? smoothstep(20, 18.8, Math.log10(V)) : 0
     if (sky.current) sky.current.visible = skyOpacity > 0
     for (const m of pairs.sky) {
       m.uniforms.uRatio.value = 0
@@ -360,17 +425,20 @@ export function BubbleScene({ model }: { model: Model }) {
     res.grid.uniforms.uOpacity.value = latticeOpacity
 
     // While the whole edge fits in view: a curved mirror (of the grid while
-    // that is shown). Beyond ~200 units its polygons would show.
-    const surfaceOn = s.holeOn && s.W / V < 200 && (p < P.home + 0.03 || p >= P.after)
+    // that is shown). The mesh is a little larger than the hole; the shader
+    // finds the exact outline.
+    const surfaceOn = s.holeOn && s.W / V < 1000 && (p < P.home + 0.03 || p >= P.after)
     if (surface.current) {
       surface.current.visible = surfaceOn
       surface.current.position.set(...s.nF).multiplyScalar(-(s.sdF + s.W) / V)
-      surface.current.scale.setScalar(s.W / V)
+      surface.current.scale.setScalar((1.004 * s.W) / V)
+      const distance = frame.camera.position.distanceTo(surface.current.position)
+      const tangent = Math.sqrt(Math.max(distance ** 2 - (s.W / V) ** 2, 1e-12))
+      res.surface.uniforms.uRimPixels.value = (s.W / V / tangent) * frame.camera.projectionMatrix.elements[5] * 0.5 * viewportHeight
     }
     if (lattice.current) res.surface.uniforms.uGridOrigin.value.copy(lattice.current.position)
     res.surface.uniforms.uGridScale.value = latticeScale
-    res.surface.uniforms.uOpacity.value = lattice.current?.visible ? latticeOpacity : 0
-    res.surface.uniforms.uRim.value = 1
+    res.surface.uniforms.uGrid.value = lattice.current?.visible ? latticeOpacity : 0
 
     // The Sun, from the start of the fly-in to it. While far away it is drawn
     // at least ~1.4 degrees across, so it reads as the star we are heading for,
@@ -385,7 +453,7 @@ export function BubbleScene({ model }: { model: Model }) {
     // Earth, a light-time of 8.3 minutes further along the edge's path.
     const earthScale = earthRadius / V
     if (earth.current) {
-      earth.current.visible = p > P.earth - 0.005 && p < P.after && earthScale > 1e-5
+      earth.current.visible = p > P.earth - 0.005 && p < P.dark && earthScale > 1e-5
       earth.current.position.set((model.E[0] - F[0]) / V, (model.E[1] - F[1]) / V, (model.E[2] - F[2]) / V)
       earth.current.scale.setScalar(earthScale)
     }
@@ -413,16 +481,20 @@ export function BubbleScene({ model }: { model: Model }) {
         <mesh geometry={res.ringGeo} material={res.rings} frustumCulled={false} />
         <mesh geometry={res.gridGeo} material={res.grid} rotation={[-Math.PI / 2, 0, 0]} frustumCulled={false} />
       </group>
-      <group ref={earth}>
+      <group ref={earth} quaternion={earthTurn}>
         <mesh geometry={res.sunGeo} material={res.earth} frustumCulled={false} />
         <mesh geometry={res.sunGeo} material={res.earthMirror} frustumCulled={false} />
+        <mesh geometry={res.sunGeo} material={res.air} scale={AIR_SCALE} frustumCulled={false} />
+        <mesh geometry={res.sunGeo} material={res.airMirror} scale={AIR_SCALE} frustumCulled={false} />
       </group>
       <mesh ref={surface} geometry={res.surfaceGeo} material={res.surface} frustumCulled={false} />
       <group ref={sun}>
         <mesh geometry={res.sunGeo} material={res.sun} frustumCulled={false} />
         <mesh geometry={res.sunGeo} material={res.sunMirror} frustumCulled={false} />
       </group>
-      <CinematicEffects bloom={1.0} />
+      <CinematicEffects bloom={1.0}>
+        <primitive object={fade.effect} />
+      </CinematicEffects>
     </>
   )
 }

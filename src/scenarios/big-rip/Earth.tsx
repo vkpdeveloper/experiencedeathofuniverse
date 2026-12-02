@@ -143,7 +143,17 @@ const surfaceFragment = /* glsl */ `
     // own temperature, mottled by convection cells.
     float cell = fbm(b * 7.0 + uSeedOffset) * 0.7 + fbm(b * 23.0) * 0.3;
     vec3 hot = uGlow * (0.45 + 1.1 * cell * cell);
-    float exposed = smoothstep(-0.05, 0.05, uPeel - crustPlate(b));
+    float ahead = uPeel - crustPlate(b);
+    float exposed = smoothstep(-0.05, 0.05, ahead);
+    // An illustration, not from the paper: before a patch lifts, the crust
+    // over it cracks and the hot rock below shows through, widening until
+    // the patch goes. The torn edge of the crust glows the same way.
+    float open = smoothstep(-5.0, 0.0, ahead);
+    float wide = 1.0 - abs(2.0 * fbm(b * 5.0 + uSeedOffset.yzx) - 1.0);
+    float fine = 1.0 - abs(2.0 * fbm(b * 17.0 + uSeedOffset.zxy) - 1.0);
+    float crack = smoothstep(1.0 - 0.06 * open, 1.0, wide) + 0.7 * open * smoothstep(1.0 - 0.05 * open, 1.0, fine);
+    float edge = exp(-abs(ahead) / 0.04);
+    col += uGlow * (5.0 * crack * open + 3.0 * edge) * (1.0 - exposed);
     col = mix(col, hot + albedo * light * 0.2, exposed);
     gl_FragColor = vec4(col * uOpacity, 1.0);
   }

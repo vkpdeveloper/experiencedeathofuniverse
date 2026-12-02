@@ -1,7 +1,7 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { type Group, type Mesh, type Points, Vector3 } from 'three'
-import { clamp, keyframes, smoothstep } from '../../engine/mapping'
+import { clamp, invLerp, keyframes, smoothstep } from '../../engine/mapping'
 import { relativeLuminance } from '../../engine/physics/blackbody'
 import { formatYears, powerOfTen } from '../../engine/physics/format'
 import { createRng, deriveSeed } from '../../engine/random'
@@ -11,11 +11,12 @@ import type { Scenario } from '../../engine/types'
 import { makeCosmicWeb } from '../../engine/universe/cosmicWeb'
 import { DeepField } from '../../engine/universe/DeepField'
 import { type Shot, useShots } from '../../engine/useShots'
+import { createCorona } from './corona'
 import { Effects } from './Effects'
 import { createGalaxyMaterial } from './galaxies'
 import { brightnessSlope, screenBrightness } from './light'
 import { buildLocalGroup } from './localGroup'
-import { at, CRUSH_START, STAR_PHASE } from './moments'
+import { at, CRUSH_END, CRUSH_START, DURATION_SECONDS, LIGHTS_OUT, STAR_PHASE } from './moments'
 import { cosmicState } from './model'
 import { createSkyMaterial, Sky } from './Sky'
 import { soundtrack } from './sound'
@@ -30,6 +31,7 @@ function Scene() {
   const local = useMemo(() => buildLocalGroup(sessionSeed), [])
   const skyMaterial = useMemo(() => createSkyMaterial(), [])
   const star = useMemo(() => createStar(skyMaterial.uniforms.uLut.value), [skyMaterial])
+  const corona = useMemo(() => createCorona(skyMaterial.uniforms.uLut.value), [skyMaterial])
   const sea = useMemo(() => createStarSea(sessionSeed), [])
   // A random ordinary star to stand next to at the end (G and K types).
   const starTemp = useMemo(() => createRng(deriveSeed(sessionSeed, 'our-star')).range(4900, 6400), [])
@@ -40,10 +42,12 @@ function Scene() {
     () => () => {
       star.geometry.dispose()
       star.material.dispose()
+      corona.geometry.dispose()
+      corona.material.dispose()
       sea.geometry.dispose()
       sea.material.dispose()
     },
-    [star, sea],
+    [star, corona, sea],
   )
 
   // A portrait screen is narrow, so the merger is shot from farther back there.
@@ -93,6 +97,7 @@ function Scene() {
   const localPoints = useRef<Points>(null)
   const seaPoints = useRef<Points>(null)
   const starMesh = useRef<Mesh>(null)
+  const coronaMesh = useRef<Mesh>(null)
   const skyGroup = useRef<Group>(null)
   const glow = useRef(0)
   const controls = useThree((s) => s.controls) as { autoRotateSpeed: number } | null
@@ -102,9 +107,13 @@ function Scene() {
     if (controls) controls.autoRotateSpeed = driftAt(p)
     const s = cosmicState(p)
     const sky = s.temperature
-    const skyBrightness = screenBrightness(sky)
     const time = state.clock.elapsedTime
-    glow.current = smoothstep(0.004, 0.06, skyBrightness)
+    // After the last light goes out there is nothing left to draw.
+    const skyGlow = screenBrightness(sky)
+    const skyBrightness = p >= LIGHTS_OUT ? 0 : skyGlow
+    const crush = invLerp(CRUSH_START, CRUSH_END, p)
+    // Bloom opens up again for the crush, so the last light flares.
+    glow.current = smoothstep(0.004, 0.06, skyBrightness) * (1 - crush)
 
     // Galaxies: the cosmic web and our Local Group, until we dive in among the stars.
     const galaxyFade = 1 - smoothstep(0.405, 0.432, p)
@@ -114,7 +123,7 @@ function Scene() {
       galaxies.update(s)
       const u = galaxies.material.uniforms
       // Brighter in the wide view so the far, dimmed galaxies read (exaggerated).
-      u.uOpacity.value = galaxyFade * (1 + 1.5 * wideView(p))
+      u.uOpacity.value = galaxyFade * (1 + 3.5 * wideView(p))
       u.uSizeScale.value = webSize(p)
       // From outside the web, nothing should fade with distance from the camera.
       u.uFadeDistance.value *= 1 + 50 * wideView(p)
@@ -130,52 +139,79 @@ function Scene() {
       lu.uPixelRatio.value = state.viewport.dpr
     }
 
-    // The sea of stars galaxies dissolve into. It fades like stars at dawn once
-    // the sky itself starts to glow.
-    const seaOpacity = smoothstep(0.395, 0.43, p) * (1 - smoothstep(0.004, 0.04, skyBrightness))
+    // The sea of stars galaxies dissolve into. It keeps shining through the
+    // first red glow of the sky and is lost when the fog closes in (~3000 K).
+    const seaOpacity = smoothstep(0.395, 0.43, p) * (1 - smoothstep(0.1, 0.26, skyGlow))
     if (seaPoints.current) seaPoints.current.visible = seaOpacity > 0
     const su = sea.material.uniforms
     su.uOpacity.value = seaOpacity
-    su.uReveal.value = 0.2 + 0.85 * smoothstep(0.4, 0.47, p)
-    su.uBoost.value = 1 + 1.5 * smoothstep(0.42, 0.47, p)
+    su.uReveal.value = 0.12 + 0.93 * smoothstep(0.4, 0.5, p)
+    su.uBoost.value = 1 + 2.2 * smoothstep(0.42, 0.5, p)
+    su.uDrift.value = 0.4 * invLerp(0.4, 0.55, p) ** 2
     su.uPixelRatio.value = state.viewport.dpr
 
     // Our star, cooked by the sky.
+    // It arrives as a point of light that grows into a disc, as if we fell toward it.
     const starFade = smoothstep(STAR_PHASE + 0.003, STAR_PHASE + 0.02, p)
     const look = starLook(starTemp, sky, skyBrightness)
     const mesh = starMesh.current
     if (mesh) {
       mesh.visible = starFade * look.opacity > 0
-      mesh.scale.setScalar(STAR_SCALE * look.radius)
+      mesh.scale.setScalar(STAR_SCALE * look.radius * (0.02 + 0.98 * starFade ** 2))
     }
     const st = star.material.uniforms
     st.uLogT.value = Math.log10(look.temperature)
     st.uBrightness.value = look.brightness
     st.uSlope.value = clamp(brightnessSlope(look.temperature), 1.2, 6)
-    st.uOpacity.value = starFade * look.opacity
+    st.uOpacity.value = smoothstep(0, 0.2, starFade) * look.opacity
     st.uBoil.value = look.boil
     st.uHeated.value = look.heated
     st.uSkyLogT.value = Math.log10(sky)
     st.uSkyBrightness.value = skyBrightness
     st.uTime.value = time
 
+    // Its evaporating outer layers, then the explosion (~2 s on screen).
+    const burst = invLerp(at.starsIgnite, at.starsIgnite + 0.02, p)
+    const co = corona.material.uniforms
+    co.uScale.value = STAR_SCALE
+    co.uRadius.value = look.radius
+    co.uSkyLogT.value = Math.log10(sky)
+    co.uStarLogT.value = st.uLogT.value
+    co.uStarBrightness.value = look.brightness
+    co.uHeat.value = starFade * look.heated
+    co.uBurst.value = burst < 1 ? burst : 0
+    co.uTime.value = time
+    if (coronaMesh.current) coronaMesh.current.visible = co.uHeat.value > 0 || co.uBurst.value > 0
+
     // The sky: the Big Bang's afterglow, heated by the collapse.
-    const iris = p < CRUSH_START ? 2 : 1 - (p - CRUSH_START) / (1 - CRUSH_START)
     if (skyGroup.current) skyGroup.current.visible = skyBrightness > 0
+    const glare = highKey(p)
+    const violent = smoothstep(at.starsIgnite, at.starsIgnite + 0.008, p)
+    const closed = p >= CRUSH_END
     const k = skyMaterial.uniforms
     k.uLogT.value = Math.log10(sky)
-    k.uBrightness.value = skyBrightness * (1 + 0.2 * whiteHot(p))
-    // The white-hot sky shows little colour change, so its temperature
-    // ripples are shown with extra contrast there (exaggerated for form).
-    k.uSlope.value = Math.max(clamp(brightnessSlope(sky), 3.2, 9), 3.2 + 2.3 * whiteHot(p))
+    // Past white heat there is no more colour to gain, so the picture is
+    // carried by exposure instead (exaggerated for form, like the ripples
+    // themselves): first a blinding sky that washes out all but our star,
+    // then, after the star explodes, a dark one whose hot threads blaze.
+    k.uBrightness.value = closed ? 0 : skyBrightness * (1 + 0.2 * whiteHot(p) + glare - 0.5 * violent + 2.4 * flashAt(p))
+    k.uSlope.value = Math.max(clamp(brightnessSlope(sky), 3.2, 9), 3.2 + 2.3 * whiteHot(p), 7.5 * violent) * (1 - 0.45 * Math.min(glare, 1))
     k.uRipple.value = rippleAt(p)
-    k.uHue.value = 1 + 3 * whiteHot(p)
-    k.uFocus.value = smoothstep(0.778, 0.84, p)
-    k.uSurge.value = smoothstep(0.86, CRUSH_START, p) ** 1.5
+    k.uHue.value = 1 + 0.8 * whiteHot(p)
+    k.uBoil.value = smoothstep(0.515, 0.56, p) * (1 - smoothstep(0.63, 0.7, p))
+    k.uFlow.value = 0.02 * time + 6 * invLerp(0.42, 1, p) ** 2
     k.uZoom.value = 0.25 * Math.log2(1 / s.a)
     k.uFilaments.value = smoothstep(0.84, 0.95, p)
-    k.uIris.value = iris
-    k.uTime.value = time
+    // The switch to streaming inward happens under the flash of the star's explosion.
+    k.uInfall.value = smoothstep(at.starsIgnite + 0.001, at.starsIgnite + 0.006, p)
+    k.uSurge.value = smoothstep(0.82, CRUSH_START, p) ** 1.5
+    // The disc shrinks faster and faster, as the real collapse does.
+    const iris = Math.max((1 - crush) ** 0.5, 1e-3)
+    k.uIris.value = p < CRUSH_START || closed ? 2 : iris
+    // In the crush the stream keeps pace with the disc, so its threads shrink with it.
+    k.uFall.value = 0.1 * time + fallAt(p) + 0.3 * Math.log(1 / iris)
+    // One point is left. It holds, silent, then goes out.
+    k.uPoint.value = closed ? 1 - 0.5 * invLerp(CRUSH_END, LIGHTS_OUT, p) : crush ** 6
   })
 
   return (
@@ -189,6 +225,13 @@ function Scene() {
       </group>
       <points ref={localPoints} geometry={local.geometry} material={local.material} frustumCulled={false} />
       <mesh ref={starMesh} geometry={star.geometry} material={star.material} frustumCulled={false} />
+      <mesh
+        ref={coronaMesh}
+        geometry={corona.geometry}
+        material={corona.material}
+        frustumCulled={false}
+        renderOrder={1}
+      />
       <Effects glow={() => glow.current} />
     </>
   )
@@ -227,18 +270,53 @@ const following = (p: number) => smoothstep(0.062, 0.078, p) * (1 - smoothstep(0
 
 const wideView = (p: number) => smoothstep(0.11, 0.125, p) * (1 - smoothstep(0.31, 0.33, p))
 
+/** The sky goes blinding once it is hotter than any star, and keeps climbing until ours explodes. */
+const highKey = (p: number) =>
+  (0.8 * smoothstep(0.6, 0.68, p) + 0.7 * smoothstep(0.7, at.starsIgnite, p)) * (1 - smoothstep(at.starsIgnite, at.starsIgnite + 0.004, p))
+
 const whiteHot = (p: number) => smoothstep(0.55, 0.6, p) * (1 - smoothstep(0.67, 0.73, p))
 
-/** Temperature ripples on the sky grow as the collapse gets more violent. */
+/**
+ * Temperature ripples on the sky grow as the collapse gets more violent. They
+ * all but vanish in the fog (~3000 K), when hydrogen ionizes and the glow
+ * closes in around us, smooth and featureless.
+ */
 const rippleAt = keyframes([
   [0.42, 0.12],
-  [0.55, 0.14],
-  [0.6, 0.19],
-  [0.68, 0.17],
-  [0.8, 0.15],
-  [0.95, 0.19],
-  [1, 0.22],
+  [0.5, 0.15],
+  [at.fog - 0.008, 0.045],
+  [at.fog + 0.012, 0.045],
+  [at.sunSurface, 0.16],
+  [0.66, 0.17],
+  [0.73, 0.2],
+  [0.8, 0.22],
+  [1, 0.26],
 ])
+
+/** The thresholds where matter breaks: each lands as a flash across the whole sky. */
+const FLASHES = [
+  [at.starsIgnite, 1.3, 0.25],
+  [at.nucleiBreak, 0.6, 0.5],
+  [at.quarks, 0.85, 0.5],
+  [at.end, 1.1, 0.5],
+] as const
+
+function flashAt(p: number) {
+  let sum = 0
+  for (const [moment, strength, decay] of FLASHES) {
+    const seconds = (p - moment) * DURATION_SECONDS
+    if (seconds > 0) sum += strength * smoothstep(0, 0.05, seconds) * Math.exp(-seconds / decay)
+  }
+  return sum
+}
+
+/** How far the glow has streamed into the point ahead: faster and faster, lurching at each flash. */
+function fallAt(p: number) {
+  const u = invLerp(at.starsIgnite, 1, p)
+  let fall = 6 * u + 30 * u ** 3
+  for (const [moment] of FLASHES) fall += 0.8 * smoothstep(moment, moment + 0.006, p)
+  return fall
+}
 
 /**
  * How the star looks against a sky at temperature `sky` (Rees 1969): it swells
@@ -251,7 +329,7 @@ function starLook(starTemp: number, sky: number, skyBrightness: number) {
   const swell = sky < starTemp ? 1 + 0.25 * smoothstep(0.7 * starTemp, starTemp, sky) : 1.25 * (starTemp / sky) ** 0.2
   const logSky = Math.log10(sky)
   const ignite = smoothstep(6.9, 7.18, logSky)
-  const gone = smoothstep(7.18, 7.55, logSky)
+  const gone = smoothstep(7.18, 7.3, logSky)
   let temperature = sky <= starTemp ? starTemp : Math.max(starTemp, 0.6 * sky)
   let brightness: number
   if (temperature >= sky) {
@@ -260,7 +338,7 @@ function starLook(starTemp: number, sky: number, skyBrightness: number) {
   } else {
     // Cooler than its surroundings: darker than the sky by its luminance ratio,
     // so it shows as a black disc against the blazing sky.
-    brightness = skyBrightness * relativeLuminance(temperature, sky)
+    brightness = 0.3 * skyBrightness * relativeLuminance(temperature, sky)
   }
   if (ignite > 0) {
     temperature *= 1 + 3 * ignite
@@ -269,7 +347,7 @@ function starLook(starTemp: number, sky: number, skyBrightness: number) {
   return {
     temperature,
     brightness,
-    radius: swell * (1 + 6 * gone),
+    radius: swell * (1 + 2 * gone),
     opacity: 1 - gone,
     boil: smoothstep(0.8 * starTemp, 2 * starTemp, sky),
     // How far the sky has heated the star's outer layers from outside.
@@ -289,7 +367,7 @@ function formatTimeLeft(years: number) {
 }
 
 const scenario: Scenario = {
-  durationSeconds: 110,
+  durationSeconds: DURATION_SECONDS,
   chapters: [
     { at: 0, title: 'Today', fact: 'Everything could end in 19 billion years.' },
     { at: at.accelerationEnds, title: 'The push fades', fact: 'Andromeda is falling toward us at 110 km/s.' },
@@ -304,7 +382,7 @@ const scenario: Scenario = {
   ],
   clock: (p) => (p >= 1 ? 'The end' : `${formatTimeLeft(cosmicState(p).yearsLeft)} left`),
   sound: soundtrack,
-  preview: { from: 0.49, to: 0.545 },
+  preview: { from: 0.6, to: 0.66 },
   Scene,
 }
 

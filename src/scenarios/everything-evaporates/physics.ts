@@ -131,7 +131,7 @@ const points: [progress: number, years: number, mode: Mode][] = [
   [0.7, MOON_END, 'linear'],
   [0.76, HUMAN_END, 'linear'],
   [0.78, 1e92, 'log'],
-  [0.81, 1e129, 'log'],
+  [0.8, 10 ** 130.2, 'log'], // the halo's dense middle starts to go
   [0.975, 1e137, 'log'],
   [1, 1e140, 'log'],
 ]
@@ -219,12 +219,20 @@ export const ends = {
 // the true temperature climbs above where it started.
 export const EMBER_K = 1500
 
-const EMBER_LUT = Array.from({ length: 65 }, (_, i) => blackbodyRgb(EMBER_K * 2 ** (i / 8)))
+/**
+ * Where each body starts on the ember scale, hotter for denser things as in
+ * the paper: a black hole glows at 72 nK, a neutron star at 25 nK, a white
+ * dwarf at 5.5 pK (Falcke+ 2025), rock and water far colder still.
+ */
+export const EMBER_START = { blackHole: 1.4, neutronStar: 1.2, whiteDwarf: 0.78, cold: 0.66 }
 
-/** Ember colour for a heating factor >= 1 (true T / starting T), written into `out`. */
+const EMBER_MIN = 0.6
+const EMBER_LUT = Array.from({ length: 73 }, (_, i) => blackbodyRgb(EMBER_K * EMBER_MIN * 2 ** (i / 8)))
+
+/** Ember colour at `heating` times EMBER_K, written into `out`. */
 export function emberColor(heating: number, out: { setRGB: (r: number, g: number, b: number) => unknown }, gain = 1) {
-  const x = Math.min(Math.max(Math.log2(Math.max(heating, 1)) * 8, 0), 64)
-  const i = Math.min(Math.floor(x), 63)
+  const x = Math.min(Math.max(Math.log2(Math.max(heating, EMBER_MIN) / EMBER_MIN) * 8, 0), 72)
+  const i = Math.min(Math.floor(x), 71)
   const t = x - i
   const a = EMBER_LUT[i]
   const b = EMBER_LUT[i + 1]

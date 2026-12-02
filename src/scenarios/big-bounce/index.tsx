@@ -1,6 +1,6 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
-import type { Group } from 'three'
+import { type Group, PerspectiveCamera } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
 import { planckTime } from '../../engine/physics/constants'
 import { formatSeconds } from '../../engine/physics/format'
@@ -19,9 +19,10 @@ import { useShots } from '../../engine/useShots'
 import { Flow } from './Flow'
 import { FirstStars } from './FirstStars'
 import { Gas } from './Gas'
+import { Lens } from './Lens'
 import { getLook } from './look'
 import { Network } from './Network'
-import { BOUNCE_END, BOUNCE_START, createState, stateAt, timeAt } from './physics'
+import { BOUNCE_END, BOUNCE_START, DURATION, createState, stateAt, timeAt } from './physics'
 import { Sky } from './Sky'
 import { sound } from './sound'
 
@@ -70,6 +71,9 @@ function OldUniverse() {
     u.uOpacity.value = look.webOpacity
     u.uTint.value.setScalar(look.webTint)
     centreOn(webGroup.current, cluster, look.webSpacing)
+    // Once faded out, the crowd is still thousands of huge overlapping sprites: skip drawing them.
+    if (webGroup.current) webGroup.current.visible = look.webOpacity > 0.002
+    if (home.current) home.current.visible = look.homeOpacity > 0.004
     galaxyMaterial.uniforms.uOpacity.value = look.homeOpacity
     home.current?.scale.setScalar(look.homeScale)
     // The galaxy turns ~50 times before the turnaround; shown as one slow turn.
@@ -150,24 +154,32 @@ type Drift = { autoRotate: boolean; autoRotateSpeed: number }
 /** How fast the camera drifts around its target at each moment (orbit speed units). */
 const driftSpeed = keyframes([
   [0, 1.2],
-  [0.09, 0.5],
-  [0.3, 0.4],
-  [0.44, 0.7],
-  // Time stands still at the bounce, and so does the camera.
+  [0.085, 0.5],
+  [0.28, 0.4],
+  [0.44, 0.8],
+  // Time stands still at the bounce, and the camera stops dead with it.
+  [BOUNCE_START - 0.003, 0.8],
   [BOUNCE_START, 0],
   [BOUNCE_END, 0],
-  [0.5, 0.9],
-  [0.555, 2.4], // inflation: the view swings round as space explodes
-  [0.6, 0.6],
+  [0.52, 0.9],
+  [0.565, 2.4], // inflation: the view swings round as space explodes
+  [0.607, 0.6],
   [0.76, 0.5],
   [0.9, 0.8],
   [1, 0.6],
 ])
 
-function CameraDrift() {
+function CameraWork() {
   const controls = useThree((s) => s.controls) as Drift | null
+  const camera = useThree((s) => s.camera)
   useFrame(() => {
-    if (controls) controls.autoRotateSpeed = driftSpeed(getProgress())
+    const p = getProgress()
+    if (controls) controls.autoRotateSpeed = driftSpeed(p)
+    const { fov } = getLook(p)
+    if (camera instanceof PerspectiveCamera && camera.fov !== fov) {
+      camera.fov = fov
+      camera.updateProjectionMatrix()
+    }
   })
   return null
 }
@@ -177,20 +189,22 @@ function Scene() {
     // Our home galaxy, today, close enough to fill the view.
     { at: 0, target: [0, 0, 0], position: [0.017, 0.011, 0.029], minDistance: 0.004, maxDistance: 300 },
     // Pull back: our galaxy and its neighbours.
-    { at: 0.045, target: [0, 0, 0], position: [0.032, 0.017, 0.058], minDistance: 0.004, maxDistance: 300 },
+    { at: 0.0425, target: [0, 0, 0], position: [0.032, 0.017, 0.058], minDistance: 0.004, maxDistance: 300 },
     // The fall: back out to the home cluster to watch it pull together.
-    { at: 0.09, target: [0, 0, 0], position: [1.5, 0.75, 2.7], minDistance: 0.004, maxDistance: 300 },
+    { at: 0.085, target: [0, 0, 0], position: [1.5, 0.75, 2.7], minDistance: 0.004, maxDistance: 300 },
     // The sky catches fire: closer, as galaxies crowd in.
-    { at: 0.18, target: [0, 0, 0], position: [3.5, 1.6, 6.5], minDistance: 0.004, maxDistance: 300 },
+    { at: 0.17, target: [0, 0, 0], position: [3.5, 1.6, 6.5], minDistance: 0.004, maxDistance: 300 },
     // Inside the fireball.
-    { at: 0.265, target: [0, 0, 0], position: [0.6, 0.9, 5.2], minDistance: 0.2, maxDistance: 20 },
+    { at: 0.254, target: [0, 0, 0], position: [0.6, 0.9, 5.2], minDistance: 0.2, maxDistance: 20 },
     // Space turns grainy, then the bounce, up close.
-    { at: 0.345, target: [0, 0, 0], position: [1.2, 1.1, 6.4], minDistance: 0.2, maxDistance: 20 },
+    { at: 0.325, target: [0, 0, 0], position: [1.2, 1.1, 6.4], minDistance: 0.2, maxDistance: 20 },
     // Our whole visible universe is now a ball of quantum geometry a few thousand km across.
-    { at: 0.43, target: [0, 0, 0], position: [3.2, 2.0, 8.2], minDistance: 0.2, maxDistance: 20 },
+    { at: 0.414, target: [0, 0, 0], position: [3.2, 2.0, 8.2], minDistance: 0.2, maxDistance: 20 },
+    // The squeeze: a slow push in while the view widens around it.
+    { at: 0.445, target: [0, 0, 0], position: [2.9, 1.8, 7.3], minDistance: 0.2, maxDistance: 20 },
     // Thrown back out, the new fire, first light.
-    { at: 0.52, target: [0, 0, 0], position: [-0.8, 0.5, 5.4], minDistance: 0.2, maxDistance: 20 },
-    { at: 0.6, target: [0, 0, 0], position: [1.6, -0.6, 5.0], minDistance: 0.2, maxDistance: 20 },
+    { at: 0.502, target: [0, 0, 0], position: [-0.8, 0.5, 5.4], minDistance: 0.2, maxDistance: 20 },
+    { at: 0.607, target: [0, 0, 0], position: [1.6, -0.6, 5.0], minDistance: 0.2, maxDistance: 20 },
     { at: 0.69, target: [0, 0, 0], position: [0.4, 0.4, 4.2], minDistance: 0.2, maxDistance: 20 },
     // A new cosmic web, then a new home galaxy.
     { at: 0.765, target: [0, 0, 0], position: [3.3, 1.45, 5.8], minDistance: 0.004, maxDistance: 300 },
@@ -199,13 +213,15 @@ function Scene() {
 
   return (
     <>
-      <CameraDrift />
+      <CameraWork />
       <Sky seed={sessionSeed} />
       <OldUniverse />
       <Flow seed={sessionSeed} />
       <Network seed={sessionSeed} />
       <NewUniverse />
-      <CinematicEffects bloom={0.9} bloomThreshold={0.2} />
+      <CinematicEffects bloom={0.9} bloomThreshold={0.2}>
+        <Lens />
+      </CinematicEffects>
     </>
   )
 }
@@ -221,20 +237,23 @@ function formatSpan(t: number) {
 }
 
 const scenario: Scenario = {
-  durationSeconds: 110,
+  durationSeconds: DURATION,
   chapters: [
     // DESI 2025 hints that dark energy is weakening (DESI DR2, arXiv:2503.14738).
     { at: 0, title: 'Today', fact: 'Dark energy may be running out.' },
     // In a shrinking universe every distant galaxy is blueshifted, coming closer.
-    { at: 0.09, title: 'The fall', fact: 'Every galaxy is now falling toward us.' },
+    { at: 0.085, title: 'The fall', fact: 'Every galaxy is now falling toward us.' },
     // The background radiation passes the Sun's 5,772 K surface temperature.
-    { at: 0.2, title: 'The sky catches fire', fact: 'Soon the whole sky outshines the Sun.' },
-    { at: 0.345, title: 'Space turns grainy', fact: 'Here, space itself comes in pieces.' },
+    { at: 0.19, title: 'The sky catches fire', fact: 'Soon the whole sky outshines the Sun.' },
+    // The crunch sequence of 04 research: stars, atoms, nuclei and nucleons dissolve in turn.
+    { at: 0.262, title: 'Everything melts', fact: 'Stars, atoms, then protons come apart.' },
+    { at: 0.33, title: 'Space turns grainy', fact: 'Here, space itself comes in pieces.' },
     // 5 ml at 0.41 Planck densities is ~1e91 kg; today's visible universe holds ~1e54 kg.
-    { at: 0.44, title: 'The bounce', fact: "A teaspoon outweighs today's visible universe." },
-    { at: 0.48, title: 'Rebound', fact: 'Gravity turns into a push.' },
+    // Early enough that the words are gone before the held instant: that one is shown bare.
+    { at: 0.405, title: 'The bounce', fact: "A teaspoon outweighs today's visible universe." },
+    { at: BOUNCE_END, title: 'Rebound', fact: 'Gravity turns into a push.' },
     // ~60 e-folds (Ashtekar & Sloan 2011), over until ~8e-37 s.
-    { at: 0.555, title: 'Inflation', fact: 'Space grows 10²⁶ times in 10⁻³⁶ seconds.' },
+    { at: 0.565, title: 'Inflation', fact: 'Space grows 10²⁶ times in 10⁻³⁶ seconds.' },
     { at: 0.715, title: 'First light', fact: 'The fog clears, 380,000 years after the bounce.' },
     // Population III stars: tens to hundreds of solar masses (Bromm & Larson 2004).
     { at: 0.79, title: 'First stars', fact: 'The first stars weigh hundreds of Suns.' },
@@ -246,7 +265,9 @@ const scenario: Scenario = {
     return t < 0 ? `${formatSpan(t)} to the bounce` : `${formatSpan(t)} after the bounce`
   },
   sound,
-  preview: { from: 0.438, to: 0.4925 },
+  // The last of the squeeze, the held instant, the rebound. Its middle frame (the
+  // tile's still image) lands on the lattice being thrown back out.
+  preview: { from: 0.462, to: 0.568 },
   Scene,
 }
 

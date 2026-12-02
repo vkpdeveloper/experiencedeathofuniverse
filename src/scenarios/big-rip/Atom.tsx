@@ -301,14 +301,14 @@ export function Atom({ seed, redshift }: { seed: number; redshift: Texture }) {
       materials.molecule.uniforms.uOpacity.value = moleculeFade
     }
     const nucleusFade = viewBand(-60, -13, 0.8)
-    n.visible = nucleusFade > 0 && frame.p > 0.9
+    // Gone once space tears: the blackout (Stretch.tsx) cannot remove its bloom.
+    n.visible = nucleusFade > 0 && frame.p > 0.9 && frame.p < 1
     if (n.visible) {
       placeGroup(n, 3, FERMI, [materials.nucleus])
-      // The last moment fades to nothing: no light, no space, no time.
       const u = materials.nucleus.uniforms
-      u.uOpacity.value = nucleusFade * (1 - smoothstep(0.997, 1, frame.p))
-      // A quark has no size: as the view tracks the horizon, ours shrinks to a point of light.
-      u.uMaxPx.value = 200 - 192 * smoothstep(0.972, 0.985, frame.p)
+      u.uOpacity.value = nucleusFade
+      // A quark has no size: as the view follows the horizon down, ours shrinks to a point of light.
+      u.uMaxPx.value = 200 - 186 * smoothstep(0.968, 0.982, frame.p)
     }
   })
 

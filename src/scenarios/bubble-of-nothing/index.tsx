@@ -43,11 +43,12 @@ const scenario: Scenario = {
     { at: P.home, title: 'Our galaxy', fact: 'It arrives right behind its own light.' },
     { at: P.sun, title: 'The Sun', fact: 'It crosses the Sun in 4.6 seconds.' },
     { at: P.earth, title: 'Earth', fact: 'Earth vanishes in 43 thousandths of a second.' },
-    { at: P.after, title: 'Nothing', fact: 'It releases exactly zero energy.' },
+    { at: P.dark, title: 'Nothing', fact: 'No space. No light. No sound.' },
+    { at: P.after, title: 'Everything else', fact: 'It releases exactly zero energy.' },
   ],
   clock,
   sound,
-  preview: { from: 0.763, to: 0.8175 },
+  preview: { from: 0.748, to: 0.7925 },
   Scene,
 }
 

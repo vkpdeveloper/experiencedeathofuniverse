@@ -10,19 +10,38 @@ export const P = {
   fade: 0.08,
   horizon: 0.19,
   pairs: 0.215,
-  atoms: 0.4,
-  dust: 0.47,
-  brain: 0.51,
-  outnumber: 0.61,
-  star: 0.7,
-  recurrence: 0.8,
+  atoms: 0.33,
+  dust: 0.385,
+  brain: 0.42,
+  outnumber: 0.585,
+  star: 0.69,
+  recurrence: 0.79,
   home: 0.93,
 } as const
 
-/** Brain lifetime on the timeline: assembling, thinking, dissolving. */
-export const BRAIN = { start: P.brain, formed: 0.55, thinkEnd: 0.6, end: 0.635 } as const
+/**
+ * The brain's life on the timeline: matter converges (start to formed), it
+ * thinks, then remembers a sky it never saw (recall to vivid). At `cut` the
+ * mind stops in a single frame; the dead matter drifts apart until `end`.
+ */
+export const BRAIN = { start: P.brain, formed: 0.47, recall: 0.508, vivid: 0.534, cut: 0.558, end: 0.6 } as const
+/** A whole star: gas gathers, fusion lights, then it disperses. */
+export const STAR = { start: P.star, lit: 0.722, fade: 0.755, end: 0.785 } as const
 /** Recurrence: scattered matter drifts back into the exact starting state. */
 export const RECUR = { start: P.recurrence, done: 0.925 } as const
+
+// The memory falters twice just before the mind stops. The very same falter
+// returns in the last shot, back home: nothing else says which one this is.
+const FALTERS = [BRAIN.cut - 0.0085, 0.972] as const
+/** How much of the remembered sky is missing right now, 0..1. */
+export function falter(p: number) {
+  for (const t of FALTERS) {
+    const x = p - t
+    if (x >= 0 && x < 0.0009) return 0.55
+    if (x >= 0.002 && x < 0.0038) return 1
+  }
+  return 0
+}
 
 // Hubble rate of the final de Sitter phase, H = H0 sqrt(Omega_Lambda) (Planck 2018).
 export const H_LAMBDA = hubbleSI(planck2018.H0) * Math.sqrt(planck2018.omegaLambda)
@@ -87,7 +106,7 @@ const lateLL = keyframes([
   [P.dust, waitLL(FLUCTUATIONS.dust)],
   [BRAIN.formed, waitLL(FLUCTUATIONS.brain)],
   [P.outnumber, waitLL(FLUCTUATIONS.brain) + 0.3],
-  [0.735, waitLL(FLUCTUATIONS.star)],
+  [STAR.lit, waitLL(FLUCTUATIONS.star)],
   [P.recurrence, 120],
   [P.home, waitLL(FLUCTUATIONS.universe)],
 ])

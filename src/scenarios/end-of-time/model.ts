@@ -10,9 +10,9 @@ import { sessionSeed } from '../../engine/route'
 
 export const DURATION_SECONDS = 100
 /** Progress at which time ends. Nothing moves after this. */
-export const FREEZE = 0.735
+export const FREEZE = 0.75
 /** The edge of spacetime appears, sweeps through the frozen scene... */
-export const EDGE_IN = 0.765
+export const EDGE_IN = 0.785
 /** ...and reaches the viewer: nothing is left. */
 export const GONE = 0.975
 
@@ -72,18 +72,19 @@ export const END_YEARS = (() => {
 })()
 
 // ---------------------------------------------------------------------------
-// Film time. The film runs a variable-speed time-lapse: one day per
-// second at the start and the end (so moons visibly orbit), up to hundreds of
-// millions of years per second in the middle. The rate is piecewise
-// exponential in progress, so the elapsed time integrates in closed form.
+// Film time. The film runs a variable-speed time-lapse: one hour per second
+// at the start and the end (so the planet visibly turns and its moons creep),
+// up to hundreds of millions of years per second in the middle. The rate is
+// piecewise exponential in progress, so the elapsed time integrates in closed
+// form.
 
-const DAYS = 1 / 365.25
-const SLOW = Math.log10(DAYS) // one day per film second
+const HOUR = Math.log10(1 / (365.25 * 24)) // one hour per film second
+const DAY = Math.log10(1 / 365.25)
 
 function rateKeys(peak: number): [number, number][] {
   return [
-    [0, SLOW],
-    [0.05, SLOW],
+    [0, HOUR],
+    [0.04, HOUR],
     [0.1, 2],
     [0.15, 6],
     [0.19, 7.2],
@@ -93,27 +94,30 @@ function rateKeys(peak: number): [number, number][] {
     [0.5, 7.2],
     [0.56, 7],
     [0.6, 4],
-    [0.65, 0.5],
-    [0.69, SLOW],
-    [FREEZE, SLOW],
+    [0.645, 0.5],
+    [0.675, DAY],
+    [0.695, HOUR],
+    [FREEZE, HOUR],
   ]
 }
 
-/** Years elapsed between progress 0 and p for a given rate curve. */
-function integrate(keys: [number, number][], p: number) {
+/** Years that pass between progress `from` and `to` for a given rate curve. */
+function integrate(keys: [number, number][], from: number, to: number) {
   let years = 0
   for (let i = 1; i < keys.length; i++) {
     const [p0, l0] = keys[i - 1]
     const [p1, l1] = keys[i]
-    if (p <= p0) break
-    const end = Math.min(p, p1)
+    const start = Math.max(from, p0)
+    const end = Math.min(to, p1)
+    if (end <= start) continue
     const slope = (l1 - l0) / (p1 - p0)
+    const lStart = l0 + slope * (start - p0)
     const lEnd = l0 + slope * (end - p0)
     // ∫ 10^(l0 + slope (x - p0)) dx, in film seconds.
     years +=
       Math.abs(slope) < 1e-12
-        ? 10 ** l0 * (end - p0)
-        : (10 ** lEnd - 10 ** l0) / (slope * Math.LN10)
+        ? 10 ** l0 * (end - start)
+        : (10 ** lEnd - 10 ** lStart) / (slope * Math.LN10)
   }
   return years * DURATION_SECONDS
 }
@@ -124,19 +128,37 @@ const RATE_KEYS = (() => {
   let hi = 11
   for (let i = 0; i < 80; i++) {
     const mid = (lo + hi) / 2
-    if (integrate(rateKeys(mid), FREEZE) < END_YEARS) lo = mid
+    if (integrate(rateKeys(mid), 0, FREEZE) < END_YEARS) lo = mid
     else hi = mid
   }
   return rateKeys(lo)
 })()
 const rateLog = keyframes(RATE_KEYS)
 
+/**
+ * The film's two halves keep time from opposite ends: years since today in
+ * the first half, years before the end in the second. Either way the number
+ * is small where the film runs slowly, so an hour stays exact against
+ * billions of years.
+ */
+const LATE = 0.5
+/** Years still to go at progress p (0 once time has ended). */
+export const yearsLeft = (p: number) => integrate(RATE_KEYS, p, FREEZE)
+
 /** Years from now at progress p. Stops at END_YEARS. */
 export function yearsAt(p: number) {
   if (p >= FREEZE) return END_YEARS
-  // Near the end, integrate backwards so days stay exact.
-  if (p > 0.5) return END_YEARS - (integrate(RATE_KEYS, FREEZE) - integrate(RATE_KEYS, p))
-  return integrate(RATE_KEYS, p)
+  return p > LATE ? END_YEARS - yearsLeft(p) : integrate(RATE_KEYS, 0, p)
+}
+
+/**
+ * Where something with the given period is in its cycle (0..1) at progress p,
+ * exact to well under a second of film time.
+ */
+export function turn(p: number, periodYears: number, phase = 0) {
+  const whole = END_YEARS / periodYears
+  const x = p > LATE ? whole - Math.floor(whole) - yearsLeft(p) / periodYears + phase : integrate(RATE_KEYS, 0, p) / periodYears + phase
+  return x - Math.floor(x)
 }
 
 /** Film speed in years per second (at 1x). Zero once time has ended. */
@@ -174,70 +196,130 @@ export const angularSpeed = (rKpc: number) => GALAXY.vCircular / Math.max(rKpc, 
 
 // ---------------------------------------------------------------------------
 // The star system, picked by the seed. Units: AU for the system, planet radii
-// for the planet's moons. The star system is drawn 200,000 times larger than
-// life relative to the galaxy so it can sit inside it (1 AU = 1e-3 kpc).
+// for the planet's rings and moons. The star system is drawn 200,000 times
+// larger than life relative to the galaxy so it can sit inside it
+// (1 AU = 1e-3 kpc).
+//
+// Directions are in the planet's own frame: y is its spin axis, and the rings
+// and moons lie in the xz plane.
 
 export const AU_IN_KPC = 1e-3
 const AU_M = 1.495978707e11
 const JUPITER_RADIUS_AU = 7.1492e7 / AU_M
 const JUPITER_MASS = 1.89813e27
+const TAU = 2 * Math.PI
+
+type Vec3 = [number, number, number]
 
 const rng = createRng(deriveSeed(sessionSeed, 'end-of-time-system'))
 
 const PALETTES = [
   // Jupiter-like belts and zones
-  [[0.86, 0.74, 0.58], [0.64, 0.45, 0.3], [0.93, 0.88, 0.78], [0.55, 0.38, 0.27]],
+  [[0.86, 0.74, 0.58], [0.56, 0.36, 0.23], [0.93, 0.88, 0.78], [0.45, 0.33, 0.27]],
   // Saturn-like pale gold
-  [[0.88, 0.8, 0.6], [0.78, 0.66, 0.45], [0.92, 0.86, 0.7], [0.7, 0.6, 0.42]],
+  [[0.88, 0.78, 0.56], [0.7, 0.55, 0.34], [0.93, 0.87, 0.7], [0.58, 0.52, 0.42]],
   // Ice giant
-  [[0.55, 0.78, 0.86], [0.45, 0.68, 0.8], [0.62, 0.84, 0.9], [0.4, 0.6, 0.74]],
+  [[0.5, 0.74, 0.84], [0.33, 0.55, 0.74], [0.68, 0.87, 0.92], [0.3, 0.47, 0.66]],
 ] as const
 
 const massJ = rng.range(0.3, 1.8)
 const radiusRj = 0.85 + 0.2 * Math.min(1, massJ)
-const moonCount = rng.int(3, 5)
+const moonCount = rng.int(3, 6)
 const moonColors = [
   [0.85, 0.78, 0.45], // sulphur
   [0.82, 0.8, 0.76], // ice
   [0.55, 0.52, 0.5], // old rock
   [0.6, 0.55, 0.48], // dark ice
 ] as const
-/** Moon orbits, in planet radii (Galilean-like spacing, perturbed). */
-const moonDistances = [5.9, 9.4, 15, 26.4].map((d) => d * rng.range(0.85, 1.15))
+/** Moon orbits, in planet radii: each about 1.6 times the last, like Jupiter's inner three. */
+const moonDistances = [3.9, 6.2, 9.9, 15.7, 26.4].map((d) => d * rng.range(0.92, 1.08))
+
+/** Tilt of the spin axis from the orbit (Saturn 26.7°, Neptune 28.3°). */
+const obliquity = rng.range(0.27, 0.47)
+const orbitAu = rng.range(1.4, 4.5)
+
+// The film opens near midsummer, with the rings wide open to the star, and
+// time ends as an equinox nears, the star low over the rings and the planet's
+// shadow stretched far across them. Both seasons are met by nudging the
+// orbit's period by under a billionth.
+const START_SUN = 0.8 * obliquity
+/** Height of the star above the rings when time ends, radians. */
+const END_SUN = (10 * Math.PI) / 180
+const seasonAngle = (height: number) => Math.asin(Math.sin(height) / Math.sin(obliquity)) / TAU
+const startTurn = seasonAngle(START_SUN)
+const endTurn = seasonAngle(END_SUN)
+/** Kepler's third law around one solar mass: P[yr] = a[AU]^1.5. */
+export const planetPeriodYears = END_YEARS / (Math.round(END_YEARS / orbitAu ** 1.5 + startTurn - endTurn) + endTurn - startTurn)
+
+/** Direction to the star at progress p. Its orbit is tilted from the rings about the x axis. */
+export function starDirection(p: number): Vec3 {
+  const phi = TAU * turn(p, planetPeriodYears, startTurn)
+  return [Math.cos(phi), Math.sin(phi) * Math.sin(obliquity), -Math.sin(phi) * Math.cos(obliquity)]
+}
+
+/**
+ * A viewpoint near the planet at progress p. `azimuth` is measured in the
+ * ring plane from the direction of the star (0° = fully lit, 180° = night
+ * side, the star to the left of the planet for positive angles), `elevation`
+ * above the sunlit face of the rings.
+ */
+export function viewDirection(p: number, azimuthDeg: number, elevationDeg: number): Vec3 {
+  const [lx, ly, lz] = starDirection(p)
+  const flat = Math.hypot(lx, lz)
+  const sx = lx / flat
+  const sz = lz / flat
+  const az = (azimuthDeg * Math.PI) / 180
+  const el = (elevationDeg * Math.PI) / 180
+  const c = Math.cos(az) * Math.cos(el)
+  const s = Math.sin(az) * Math.cos(el)
+  return [sx * c + sz * s, Math.sin(el) * Math.sign(ly), sz * c - sx * s]
+}
+
+/** The opening and closing views of the planet: azimuth and elevation (degrees), distance (1 = it just fits). */
+export const FIRST_VIEW = { azimuth: -62, elevation: 26, distance: 0.92 }
+export const LAST_VIEW = { azimuth: 76, elevation: 17, distance: 1.14 }
+
+const moons = Array.from({ length: moonCount }, (_, i) => {
+  const aRadii = moonDistances[i]
+  const aM = aRadii * radiusRj * 7.1492e7
+  // Kepler: P = 2π sqrt(a^3 / GM).
+  const periodYears = (TAU * Math.sqrt(aM ** 3 / (G * massJ * JUPITER_MASS))) / 3.15576e7
+  return {
+    distance: aRadii, // planet radii
+    radius: i === 0 ? rng.range(0.032, 0.037) : rng.range(0.021, 0.037), // planet radii (Galilean moons: 0.022-0.037 RJ)
+    periodYears,
+    phase: rng.range(0, 1),
+    color: moonColors[i % moonColors.length],
+  }
+})
+// The innermost moon is the fastest thing in the last view, so it is the one
+// caught mid-flight: time ends as it swings past below the rings, in frame.
+{
+  const moon = moons[0]
+  const [lx, , lz] = starDirection(FREEZE)
+  const sunward = Math.atan2(-lz, lx)
+  const whole = END_YEARS / moon.periodYears
+  moon.phase = (sunward + ((LAST_VIEW.azimuth - 24) * Math.PI) / 180) / TAU - (whole - Math.floor(whole))
+}
 
 export const SYSTEM = {
-  /** Giant planet's orbit around the star, AU. Period from Kepler's third law. */
-  orbitAu: rng.range(1.4, 4.5),
-  orbitPhase: rng.range(0, Math.PI * 2),
-  obliquity: rng.range(0.12, 0.45), // radians
-  ringTilt: rng.range(0, Math.PI * 2),
+  /** Giant planet's orbit around the star, AU. */
+  orbitAu,
+  obliquity,
   radiusAu: JUPITER_RADIUS_AU * radiusRj,
+  /** Polar radius over equatorial radius: fast-spinning giants bulge (Jupiter 0.935, Saturn 0.902). */
+  oblateness: rng.range(0.9, 0.935),
+  /** One turn of the planet (Jupiter 9.9 h, Saturn 10.7 h, Neptune 16.1 h). */
+  dayYears: rng.range(9.9, 16) / 24 / 365.25,
   palette: rng.pick(PALETTES),
-  ringBrightness: rng.range(0.5, 1),
+  ringBrightness: rng.range(0.75, 1),
+  /** Which way the planet leans on screen in the last view, radians. */
+  lean: rng.range(0.3, 0.44) * (rng.next() < 0.5 ? -1 : 1),
+  heading: rng.range(0, TAU),
   /** Where the system sits in its galaxy, kpc. */
   galacticRadius: rng.range(6.5, 9.5),
-  galacticPhase: rng.range(0, Math.PI * 2),
-  moons: Array.from({ length: moonCount }, (_, i) => {
-    const aRadii = moonDistances[i]
-    const aM = aRadii * radiusRj * 7.1492e7
-    // Kepler: P = 2π sqrt(a^3 / GM).
-    const periodYears = (2 * Math.PI * Math.sqrt(aM ** 3 / (G * massJ * JUPITER_MASS))) / 3.15576e7
-    return {
-      distance: aRadii, // planet radii
-      radius: rng.range(0.021, 0.037), // planet radii (Galilean moons: 0.022-0.037 RJ)
-      periodYears,
-      phase: rng.range(0, 1),
-      color: moonColors[i % moonColors.length],
-    }
-  }),
-}
-/** Kepler's third law around one solar mass: P[yr] = a[AU]^1.5. */
-export const planetPeriodYears = SYSTEM.orbitAu ** 1.5
-
-/** Fractional part of years / period, computed in double precision. */
-export const orbitFraction = (years: number, periodYears: number, phase = 0) => {
-  const x = years / periodYears + phase
-  return x - Math.floor(x)
+  galacticPhase: rng.range(0, TAU),
+  moons,
 }
 
 /**

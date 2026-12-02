@@ -21,9 +21,16 @@ export const galaxies: GalaxyInstances = (() => {
     keep.forEach((i, k) => out.set(src.subarray(i * n, i * n + n), k * n))
     return out
   }
+  const offsets = pick(web.offsets, 3)
+  // Drawn far larger than life, more so with distance, so the sky behind our
+  // galaxy reads as a deep field of galaxies and not as dust.
+  const sizes = pick(web.sizes, 1).map((s, k) => {
+    const d = Math.hypot(offsets[k * 3], offsets[k * 3 + 1], offsets[k * 3 + 2])
+    return s * Math.max(1, d / 9)
+  })
   return {
-    offsets: pick(web.offsets, 3),
-    sizes: pick(web.sizes, 1),
+    offsets,
+    sizes,
     rotations: pick(web.rotations, 1),
     cells: pick(web.cells, 1),
     tilts: pick(web.tilts, 1),
@@ -94,6 +101,8 @@ export const homeHole: BlackHole = {
 }
 
 export const blackHoles = [homeHole, ...clusterHoles, ...galaxyHoles, ...stellarHoles]
+/** The largest black hole (10^11 suns): the last thing left in the universe. */
+export const lastHole = clusterHoles[0]
 export const largestLogMass = Math.max(...clusterHoles.map((b) => b.logMass))
 
 const unit = (p: readonly number[]) => {
@@ -126,6 +135,8 @@ export type Shell = {
   radius: number
   /** ln(a) at which it was launched. */
   lnAEmit: number
+  /** Orbital axis of the pair that made it: the waves are strongest along it. */
+  axis: [number, number, number]
 }
 export type RingFamily = { dir: [number, number, number]; radii: number[]; distance: number; shells: Shell[] }
 
@@ -142,7 +153,7 @@ export const ringFamilies: RingFamily[] = (() => {
     const radii = Array.from({ length: n }, (_, k) => (4 + (11 * (k + rng.next() * 0.6)) / n) * deg)
     const shells = radii.map((theta) => {
       const radius = d * Math.sin(theta)
-      return { center: c, radius, lnAEmit: lnAWhenHorizonIs(radius) }
+      return { center: c, radius, lnAEmit: lnAWhenHorizonIs(radius), axis: rng.direction() }
     })
     return { dir: unit(c), radii, distance: d, shells }
   })

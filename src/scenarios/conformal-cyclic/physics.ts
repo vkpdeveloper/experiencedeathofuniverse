@@ -111,6 +111,10 @@ export const logEvaporationYears = (log10SolarMasses: number) => 67 + 3 * log10S
 // progress -> log10(seconds since its Big Bang).
 
 export const P_CROSS = 0.665
+/** The last black hole's final burst (10^100.3 years on the keys below). */
+export const P_LAST = 0.485
+/** The new aeon erupts. Between the crossover and this the screen holds still. */
+export const P_BANG = 0.676
 export const P_NO_CLOCK = 0.53
 
 const OLD_AEON_KEYS = [
@@ -123,8 +127,8 @@ const OLD_AEON_KEYS = [
   [0.31, 64],
   [0.345, 72.5], // stellar-mass black holes evaporate (~10^68-10^72 yr)
   [0.36, 85],
-  [0.455, 95.6], // galaxy black holes, 10^6-10^9.5 suns
-  [0.485, 100.3], // largest black holes, 10^11 suns: 10^100 yr
+  [0.44, 95.6], // galaxy black holes, 10^6-10^9.5 suns; after them only cluster giants are left
+  [P_LAST, 100.3], // largest black holes, 10^11 suns: 10^100 yr
   [P_NO_CLOCK, 120],
 ] as const
 export const logAgeAt = keyframes(OLD_AEON_KEYS)
@@ -136,9 +140,9 @@ const LOG_NOW_SECONDS = Math.log10(AGE_NOW_YEARS * secondsPerYear)
 
 export const newLogSecondsAt = keyframes([
   [P_CROSS, -43.3], // Planck time
-  [0.672, -10],
-  [0.68, 0],
-  [0.69, 10],
+  [P_BANG, -36],
+  [0.684, 0],
+  [0.694, 10],
   [0.765, 13.08], // ~380,000 years: the new sky turns clear (recombination)
   [0.86, 13.6],
   [0.9, LOG_NOW_SECONDS - 0.05],

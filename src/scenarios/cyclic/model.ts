@@ -83,11 +83,11 @@ function newScaleFactor(seconds: number) {
 // replays whole cycles, faster, so the repetition is felt.
 
 export const VP = {
-  emptying: 0.07,
-  branes: 0.22,
+  emptying: 0.06,
+  branes: 0.17,
   accelEnd: 0.31,
-  turn: 0.4,
-  ripples: 0.48,
+  turn: 0.385,
+  ripples: 0.455,
   kinetic: 0.55,
   bang: 0.57,
   reheat: 0.585,
@@ -110,7 +110,8 @@ const tauLog = keyframes([
 const sinceLog = keyframes([
   [VP.bang, -40],
   [VP.reheat, -25],
-  [0.66, 11],
+  // 3,000 years old, about 40,000 K: from here the glow cools through white to orange.
+  [0.635, 11],
   [VP.recombination, log10(380e3 * YEAR)],
   [VP.firstStars, log10(1e8 * YEAR)],
   [VP.cycleEnd, log10(AGE_S)],
@@ -204,7 +205,7 @@ const zoomAt = keyframes([
   [0.36, 7.1],
   [VP.turn, 7.2],
   [VP.bang, 6.9],
-  [0.66, 9.5],
+  [0.635, 9.2],
   [VP.recombination, 10.3],
   [VP.cycleEnd, 11],
 ])
@@ -215,16 +216,22 @@ const LOOP_ZOOM_RATE = 0.3
 /** Display brightness of the hot sheet, log-compressed against log10 T. */
 const glowAt = keyframes([
   [2.75, 0],
-  [3.2, 0.14],
-  [3.5, 0.32],
-  [4, 0.45],
-  [10, 0.7],
+  [3.2, 0.16],
+  [3.5, 0.5],
+  [4, 0.64],
+  [10, 0.78],
   [log10(T_PEAK), 1],
 ])
 
 export const GAP = 120
 const WRINKLE = 12
 const RIPPLE = 1.8
+
+/**
+ * The last second before the sheets touch. The soundtrack falls silent here
+ * and the picture holds still, so the strike lands out of nothing.
+ */
+export const HUSH = VP.bang - 0.01
 
 /**
  * Gap between the branes. Its true size is unknown and tiny; here it is
@@ -236,11 +243,35 @@ export const gapAt = keyframes([
   [VP.accelEnd, GAP * 0.93],
   [VP.turn, GAP * 0.72],
   [VP.ripples, GAP * 0.42],
-  [VP.kinetic, GAP * 0.04],
+  [VP.kinetic, GAP * 0.05],
+  // Through the hush the sheets hang a hair apart, almost still.
+  [HUSH, GAP * 0.012],
+  [VP.bang - 0.0004, GAP * 0.008],
   [VP.bang, 0],
   [0.6, GAP * 0.25],
   [VP.recombination, GAP * 0.75],
   [VP.cycleEnd, GAP],
+])
+
+/**
+ * The quantum ripples jitter while they form, then freeze in (kinetic
+ * domination, 1e-30 s before the collision). This is the jitter's phase.
+ */
+const shimmerAt = keyframes([
+  [VP.ripples - 0.02, 0],
+  // Whole turns, so the frozen pattern is the one the fireball inherits.
+  [VP.kinetic, 10 * Math.PI],
+])
+
+/**
+ * Sound waves cross the hot plasma until atoms form 380,000 years in, then
+ * freeze where they are (the baryon acoustic rings seen in today's galaxy
+ * maps). 0..1: how far each ring has travelled from its seed.
+ */
+const soundAt = keyframes([
+  [VP.reheat, 0],
+  [0.635, 0.55],
+  [VP.recombination, 1],
 ])
 
 export type Look = {
@@ -248,8 +279,16 @@ export type Look = {
   m: Moment
   /** Opacity of the brane view, today's 3D universe and the next one. */
   sheets: number
+  /** The other brane is revealed a moment after ours. */
+  hidden: number
   oldUniverse: number
+  /** Today's galaxy shrinks to a glint on our sheet as the view pulls far out. */
+  oldShrink: number
   newUniverse: number
+  /** The brane view is on screen: the camera stays inside the gap. */
+  between: boolean
+  /** The camera keeps its relative place in the gap as the sheets close and part. */
+  ride: boolean
   /** Gap between the branes along the hidden dimension (scene units). */
   gap: number
   /** Large wrinkles (curvature, lumps) and fine quantum ripples, in scene units. */
@@ -272,6 +311,16 @@ export type Look = {
   charge: number
   /** 0..1: how visible the frozen quantum ripples are. */
   rippleShow: number
+  /** Phase of the ripples' jitter, frozen from kinetic domination on. */
+  shimmer: number
+  /** 0..1 over the last instants: the sheets touch at the ripple crests first. */
+  ignite: number
+  /** White-out as the sheets meet. */
+  flash: number
+  /** 0..1: how far sound waves have travelled through the plasma. */
+  rings: number
+  /** Slow flow of the membrane; holds still through the hush. */
+  drift: number
   /** Faint glow of the new universe's gas web through the dark ages (0..1). */
   gas: number
   oldScale: number
@@ -293,9 +342,11 @@ export function lookAt(p: number): Look {
   else if (m.seconds >= TURN_TAU) wrinkle = WRINKLE
   else wrinkle = WRINKLE * 10 ** (0.06 * (log10(m.seconds) - log10(TURN_TAU)))
 
-  const ripple = before
-    ? RIPPLE * smoothstep(VP.ripples, VP.kinetic, vp)
-    : RIPPLE * (1 - smoothstep(VP.bang, 0.6, vp))
+  // Kept well under the gap, so the sheets only meet at the collision itself.
+  const ripple = Math.min(
+    0.12 * gap,
+    before ? RIPPLE * smoothstep(VP.ripples, VP.kinetic, vp) : RIPPLE * (1 - smoothstep(VP.bang, 0.6, vp)),
+  )
 
   const zRaw = zoomAt(vp)
   const zRef = before ? zoomAt(0) : zoomAt(VP.cycleEnd)
@@ -326,8 +377,12 @@ export function lookAt(p: number): Look {
 
   const T = temperature(m)
   // A brief flash as the branes meet, then the glow follows the temperature.
-  const flash = before ? 0 : 4 * Math.exp(-(vp - VP.bang) / 0.006)
-  const glow = before ? 1 : glowAt(log10(T)) * (1 + flash)
+  // Remembered cycles replay about 15 times faster, so their flash lingers in proportion.
+  const flashTau = m.loop ? 0.04 : 0.006
+  const flash = before ? 0 : Math.exp(-(vp - VP.bang) / flashTau)
+  // After the flash the fireball stays dazzling for a while as the eye recovers.
+  const afterglow = before ? 0 : 2 * Math.exp(-(vp - VP.bang) / (5 * flashTau))
+  const glow = before ? 1 : glowAt(log10(T)) * (1 + 2.5 * flash + afterglow)
   const glowColor = blackbodyRgb(T)
   const mottle = before ? 0.5 : lerp(0.5, 0.65, smoothstep(0.64, VP.recombination, vp))
 
@@ -336,13 +391,17 @@ export function lookAt(p: number): Look {
   // them to glide back to.
   const returning = smoothstep(VP.cycleEnd - 0.014, VP.cycleEnd + 0.004, p)
   if (m.loop) sheets = returning
-  else sheets = smoothstep(0.2, 0.218, p) * (1 - smoothstep(0.705, 0.722, p)) + returning
+  else sheets = smoothstep(VP.branes - 0.025, VP.branes + 0.005, p) * (1 - smoothstep(0.705, 0.722, p)) + returning
 
   return {
     p,
     m,
     sheets,
-    oldUniverse: m.loop ? 0 : 1 - smoothstep(0.215, 0.24, p),
+    hidden: m.loop ? 1 : smoothstep(VP.branes + 0.012, VP.branes + 0.05, p),
+    oldUniverse: m.loop ? 0 : 1 - smoothstep(VP.branes - 0.012, VP.branes + 0.012, p),
+    oldShrink: 1 - 0.96 * smoothstep(VP.branes - 0.03, VP.branes + 0.012, p),
+    between: (p >= VP.branes + 0.02 && p < 0.705) || p >= VP.cycleEnd + 0.02,
+    ride: (p >= VP.ripples && p < 0.705) || p >= VP.cycleEnd + 0.02,
     newUniverse: smoothstep(0.708, 0.724, p) * (1 - smoothstep(0.884, 0.9, p)),
     gap,
     wrinkle,
@@ -360,6 +419,11 @@ export function lookAt(p: number): Look {
     mottle,
     charge: before ? clamp(1 - gap / (GAP * 0.93)) ** 1.5 : 0,
     rippleShow: before ? smoothstep(VP.ripples - 0.02, VP.kinetic, vp) : 1 - smoothstep(VP.bang, 0.62, vp),
+    shimmer: shimmerAt(vp),
+    ignite: before ? smoothstep(VP.bang - 0.0045, VP.bang, vp) ** 1.5 : 0,
+    flash,
+    rings: before ? 0 : soundAt(vp),
+    drift: (p - clamp(p - HUSH, 0, VP.bang - HUSH)) * 9,
     // The dark ages are truly dark (the gas glows only in radio and infrared).
     // The web is drawn faintly here so the screen never goes black.
     gas: m.loop ? 0 : smoothstep(0.7, 0.715, p) * (1 - smoothstep(0.745, 0.79, p)),

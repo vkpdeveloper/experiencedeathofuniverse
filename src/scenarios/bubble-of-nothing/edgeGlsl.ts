@@ -78,27 +78,34 @@ export const edgeGlsl = /* glsl */ `
     return hit >= 0.0 && hit < dist ? 0.0 : 1.0;
   }
 
-  // Light cannot enter the hole, so its edge acts like a mirror. Like any
-  // smooth surface it reflects weakly face-on and strongly at grazing angles.
+  // Light cannot enter the hole, so its edge acts like a mirror. The edge
+  // rushes at whatever it reflects, which shifts the returning light far
+  // beyond blue: seen face-on almost none of it is left to see. Only light
+  // that glances off (the rim of a hole seen whole) comes back bright. The
+  // curve is a choice, not a computed result.
   float edgeReflectance(float cosI) {
     float f = 1.0 - clamp(cosI, 0.0, 1.0);
     float f2 = f * f;
-    return 0.07 + 0.85 * f2 * f2 * f;
+    return 0.03 + 0.92 * f2 * f2;
   }
 
   // Mirror image of a layer point in the edge, as seen from the camera.
   // Returns reflectance (0 = no image) and writes the image position (layer
   // space), the edge normal at the reflection point, the cosine of the angle
-  // of incidence and the image's linear magnification.
+  // of incidence and the image's linear magnification (x along the normal as
+  // seen on screen, y around the rim).
   // A convex mirror (focal length f = W/2) shrinks images: an object u from
   // the mirror, seen from L away, appears (u + L) f / (L (u + f) + u f) times
-  // as large as it would without the mirror (f / (L + f) for u at infinity). Curved edges solve the mirror point iteratively
-  // (Alhazen's problem); edges much larger than the view are locally flat.
-  float mirrorLayerPoint(vec3 w, out vec3 wImg, out vec3 mOut, out float cosI, out float mag) {
+  // as large as it would without the mirror (f / (L + f) for u at infinity).
+  // Seen at an angle the mirror is astigmatic: f cos i along the normal and
+  // f / cos i around the rim, so images near the rim are squeezed into thin
+  // arcs. Curved edges solve the mirror point iteratively (Alhazen's
+  // problem); edges much larger than the view are locally flat.
+  float mirrorLayerPoint(vec3 w, out vec3 wImg, out vec3 mOut, out float cosI, out vec2 mag) {
     wImg = w;
     mOut = uBN;
     cosI = 1.0;
-    mag = 1.0;
+    mag = vec2(1.0);
     if (uBOn < 0.5) return 0.0;
     vec3 e = cameraPosition;
     if (edgeDist(e) <= 0.0) return 0.0;
@@ -142,7 +149,7 @@ export const edgeGlsl = /* glsl */ `
       float u = far ? 1e30 : length(q - M);
       if (!far) path = lE + u;
       mOut = m;
-      float f = 0.5 * uBW;
+      vec2 f = 0.5 * uBW * vec2(cosI, 1.0 / max(cosI, 1e-3));
       mag = far ? f / (lE + f) : (u + lE) * f / (lE * (u + f) + u * f);
     }
     float layerDist = length(w - e * uRatio);
