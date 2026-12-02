@@ -1,126 +1,104 @@
-import { crossed, db, glide, impact, noise, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain, glide, noise, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { crackle, flyby, impact, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { clamp, smoothstep } from '../../engine/mapping'
 import { cosmicState } from './model'
 import { at, CRUSH_START } from './moments'
 
-// The universe catching fire. A calm, wide chord while space still grows,
-// which sinks in pitch as everything stretches (like the light reddening),
-// then turns dissonant when the galaxies come back. From then on the chord
-// rises with the blueshift and is buried under a growing roar (the heated
-// sky), fire-like flutter and a bright hiss, to an overwhelming crescendo
-// that is cut to silence at the crunch.
+// The universe catching fire. A calm, wide chord of resonating air while
+// space still grows, which sinks in pitch as everything stretches (like the
+// light reddening), then turns dissonant when the galaxies come back. They
+// rush in past us, rising in pitch as they approach (blueshift). From then
+// on the chord rises with the blueshift and is buried under a growing roar
+// (the heated sky, like standing inside a furnace), the crackle and flutter
+// of fire and a bright rushing plasma hiss, to an overwhelming crescendo that
+// is cut to silence at the crunch.
 
 /** The moment the sound stops dead. */
 const SILENCE = 0.996
 
+/** Galaxies falling back toward us: more of them, faster, as the collapse speeds up. */
+const INFALL = (() => {
+  const list: { at: number; pitch: number; speed: number; seconds: number; pan: number; gain: number }[] = []
+  let seed = 5
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  for (let p = at.fallingBack + 0.005; p < at.freezing; p += 0.02 - 0.011 * clamp((p - at.fallingBack) / (at.freezing - at.fallingBack)) + 0.006 * rand()) {
+    const k = clamp((p - at.fallingBack) / (at.freezing - at.fallingBack))
+    list.push({ at: p, pitch: 350 + 600 * rand() + 400 * k, speed: 0.3 + 0.35 * k, seconds: 4 - 1.6 * k, pan: rand() < 0.5 ? -1 : 1, gain: 0.2 + 0.15 * k })
+  }
+  return list
+})()
+
 export const soundtrack: SoundtrackFactory = (ctx, out) => {
-  const sources: AudioScheduledSourceNode[] = []
-  const keep = <T extends AudioScheduledSourceNode>(node: T) => {
-    sources.push(node)
-    return node
+  const parts: Stoppable[] = []
+  const keep = <T extends Stoppable>(part: T) => {
+    parts.push(part)
+    return part
   }
 
   // Everything, reverb tail included, goes through `cut` so the end is true silence.
-  const cut = ctx.createGain()
+  const cut = gain(ctx, 1)
   cut.connect(out)
-  const bus = ctx.createGain()
+  const bus = gain(ctx, 1)
   bus.connect(cut)
   const space = reverb(ctx, 7, 2.5)
-  const wet = ctx.createGain()
-  wet.gain.value = 0.45
+  const wet = gain(ctx, 0.45)
   space.connect(wet).connect(cut)
+  const route = (node: AudioNode, send = 1) => {
+    node.connect(bus)
+    if (send > 0) node.connect(gain(ctx, send)).connect(space)
+  }
 
-  // The chord: A and E in low octaves, one voice slightly off so it slowly beats.
-  const padFilter = ctx.createBiquadFilter()
-  padFilter.type = 'lowpass'
-  padFilter.Q.value = 0.7
-  const pad = ctx.createGain()
-  pad.gain.value = 0
+  // The chord: A and E in low octaves, sung by air, one voice slightly off
+  // so it slowly beats, over a faint pure root.
+  const padFilter = filter(ctx, 'lowpass', 500, 0.7)
+  const pad = gain(ctx)
   padFilter.connect(pad)
-  pad.connect(bus)
-  pad.connect(space)
-  const voices = (
-    [
-      ['sine', 55, 0, 1],
-      ['triangle', 82.41, 4, 0.5],
-      ['sine', 110, -5, 0.6],
-      ['sine', 110.4, 0, 0.45],
-      ['triangle', 164.81, 6, 0.25],
-    ] as const
-  ).map(([type, frequency, detune, level]) => {
-    const osc = keep(oscillator(ctx, type, frequency, detune))
-    const g = ctx.createGain()
-    g.gain.value = level
-    osc.connect(g).connect(padFilter)
-    return { osc, detune }
-  })
+  route(pad)
+  const chordAir = keep(resonance(ctx, [55, 82.41, 110, 110.4, 164.81], { q: 55, tilt: -2 }))
+  chordAir.out.gain.value = 0.9
+  chordAir.out.connect(padFilter)
+  const root = keep(oscillator(ctx, 'sine', 55))
+  root.connect(gain(ctx, 0.45)).connect(padFilter)
 
   // Faint high glitter of starlight, only in the reverb.
-  const shimmerFilter = ctx.createBiquadFilter()
-  shimmerFilter.type = 'bandpass'
-  shimmerFilter.frequency.value = 4200
-  shimmerFilter.Q.value = 3
-  const shimmer = ctx.createGain()
-  shimmer.gain.value = 0
+  const shimmerFilter = filter(ctx, 'bandpass', 4200, 3)
+  keep(wander(ctx, shimmerFilter.detune, 500, 0.4))
+  const shimmer = gain(ctx)
   keep(noise(ctx, 'pink')).connect(shimmerFilter).connect(shimmer).connect(space)
 
   // The ominous turn: a flat second and a tritone against the chord.
-  const dissFilter = ctx.createBiquadFilter()
-  dissFilter.type = 'lowpass'
-  dissFilter.frequency.value = 420
-  const diss = ctx.createGain()
-  diss.gain.value = 0
+  const dissFilter = filter(ctx, 'lowpass', 420, 0.7)
+  const diss = gain(ctx)
   dissFilter.connect(diss)
-  diss.connect(bus)
-  diss.connect(space)
-  const dissonant = [keep(oscillator(ctx, 'sawtooth', 58.27)), keep(oscillator(ctx, 'triangle', 77.78))]
-  for (const osc of dissonant) osc.connect(dissFilter)
+  route(diss)
+  const dissonant = keep(resonance(ctx, [58.27, 77.78, 116.54, 155.56], { q: 45, tilt: -3, drift: 0.6 }))
+  dissonant.out.gain.value = 1.6
+  dissonant.out.connect(dissFilter)
 
-  // The roar of the sky heating up: brown noise that opens as it gets hotter.
-  const roarFilter = ctx.createBiquadFilter()
-  roarFilter.type = 'lowpass'
-  roarFilter.Q.value = 0.9
-  const roar = ctx.createGain()
-  roar.gain.value = 0
-  keep(noise(ctx, 'brown')).connect(roarFilter).connect(roar).connect(bus)
+  // The roar of the sky heating up: a surging rumble that opens as it gets hotter.
+  const roar = keep(rumble(ctx, 80))
+  route(roar.out, 0.3)
 
-  // Flames: band-passed noise fluttering at two unrelated rates.
-  const flickerFilter = ctx.createBiquadFilter()
-  flickerFilter.type = 'bandpass'
-  flickerFilter.frequency.value = 900
-  flickerFilter.Q.value = 1.2
-  const flicker = ctx.createGain()
-  flicker.gain.value = 0
-  keep(noise(ctx, 'pink')).connect(flickerFilter).connect(flicker).connect(bus)
-  const flutter = [6.3, 2.1].map((rate) => {
-    const depth = ctx.createGain()
-    depth.gain.value = 0
-    keep(oscillator(ctx, 'sine', rate)).connect(depth).connect(flicker.gain)
-    return depth
-  })
+  // Fire: crackle that thickens with heat, and a band of flame fluttering irregularly.
+  const embers = keep(crackle(ctx, 2500))
+  route(embers.out, 0.6)
+  const flame = keep(wind(ctx, 900, { whistle: 0.4, gusts: 0.9 }))
+  route(flame.out, 0.5)
+  const flutter = keep(wander(ctx, flame.out.gain, 0, 7))
 
-  // The hiss of plasma.
-  const hissFilter = ctx.createBiquadFilter()
-  hissFilter.type = 'highpass'
-  hissFilter.frequency.value = 3500
-  const hiss = ctx.createGain()
-  hiss.gain.value = 0
-  keep(noise(ctx, 'white')).connect(hissFilter).connect(hiss)
-  hiss.connect(bus)
-  hiss.connect(space)
+  // The hiss of plasma: high rushing wind.
+  const plasma = keep(wind(ctx, 6000, { whistle: 0.3, gusts: 0.4 }))
+  route(plasma.out, 0.8)
 
   // A sub-bass weight under the collapse.
   const subOsc = keep(oscillator(ctx, 'sine', 31))
-  const sub = ctx.createGain()
-  sub.gain.value = 0
+  const sub = gain(ctx)
   subOsc.connect(sub).connect(bus)
 
   // One-shots go through the reverb too.
-  const hits = ctx.createGain()
-  hits.gain.value = 0.7
-  hits.connect(bus)
-  hits.connect(space)
+  const hits = gain(ctx, 0.7)
+  route(hits)
   const moments = [
     { at: at.turnaround, gain: 0.35, pitch: 38, decay: 7, noiseAmount: 0.15, brightness: 400 },
     { at: at.fallingBack, gain: 0.5, pitch: 32, decay: 6, noiseAmount: 0.3, brightness: 600 },
@@ -143,27 +121,31 @@ export const soundtrack: SoundtrackFactory = (ctx, out) => {
     const crush = smoothstep(CRUSH_START, SILENCE, p)
     const fadeIn = smoothstep(0, 0.02, p)
 
-    for (const v of voices) glide(ctx, v.osc.detune, v.detune + semis * 100, 0.3)
-    for (const osc of dissonant) glide(ctx, osc.detune, semis * 100, 0.3)
-    glide(ctx, pad.gain, db(-27) * fadeIn * (1 - 0.4 * smoothstep(0.6, 0.95, p)), 0.4)
+    chordAir.tune(semis * 100, 0.3)
+    glide(ctx, root.detune, semis * 100, 0.3)
+    dissonant.tune(semis * 100, 0.3)
+    glide(ctx, pad.gain, db(-24) * fadeIn * (1 - 0.4 * smoothstep(0.6, 0.95, p)), 0.4)
     glide(ctx, padFilter.frequency, 500 + 2800 * heat, 0.3)
     glide(ctx, shimmer.gain, db(-30) * fadeIn * (1 - smoothstep(0.25, 0.42, p)), 0.4)
     glide(
       ctx,
       diss.gain,
-      db(-29) * smoothstep(at.turnaround + 0.01, at.fallingBack + 0.03, p) * (1 - smoothstep(0.55, 0.7, p)),
+      db(-27) * smoothstep(at.turnaround + 0.01, at.fallingBack + 0.03, p) * (1 - smoothstep(0.55, 0.7, p)),
       0.4,
     )
 
     // Rises steadily in decibels from the first warmth of the sky to the end.
-    glide(ctx, roar.gain, db(-22 + 18 * smoothstep(0.38, 0.97, p)) * smoothstep(0.28, 0.4, p), 0.3)
-    glide(ctx, roarFilter.frequency, 80 * 2 ** (heat * 7), 0.3)
-    const fire = db(1) * smoothstep(0.45, 0.52, p) * (1 - 0.5 * smoothstep(0.75, 0.95, p))
-    glide(ctx, flicker.gain, fire * 0.6, 0.3)
-    for (const depth of flutter) glide(ctx, depth.gain, fire * 0.4, 0.3)
-    glide(ctx, flickerFilter.frequency, 700 + 1600 * heat, 0.3)
-    glide(ctx, hiss.gain, db(-11) * smoothstep(0.46, 0.98, p) ** 1.3, 0.3)
-    glide(ctx, hissFilter.frequency, 5000 - 2500 * heat, 0.3)
+    glide(ctx, roar.out.gain, db(-24 + 18 * smoothstep(0.38, 0.97, p)) * smoothstep(0.28, 0.4, p), 0.3)
+    roar.tone(80 * 2 ** (heat * 7))
+    const fire = smoothstep(0.45, 0.52, p) * (1 - 0.5 * smoothstep(0.75, 0.95, p))
+    glide(ctx, flame.out.gain, db(-14) * fire, 0.3)
+    glide(ctx, flutter.depth, db(-17) * fire, 0.3)
+    flame.pitch(700 + 1600 * heat)
+    glide(ctx, embers.out.gain, db(-18) * smoothstep(0.42, 0.52, p), 0.3)
+    glide(ctx, embers.density, 0.6 + 2.8 * smoothstep(0.45, 0.97, p), 0.3)
+    glide(ctx, embers.tone, 1800 + 4000 * heat, 0.3)
+    glide(ctx, plasma.out.gain, db(-14) * smoothstep(0.46, 0.98, p) ** 1.3, 0.3)
+    plasma.pitch(5000 - 2500 * heat)
     glide(ctx, sub.gain, db(-19) * smoothstep(0.3, 0.95, p), 0.4)
     glide(ctx, subOsc.frequency, 31 * 2 ** (semis / 36), 0.3)
 
@@ -171,6 +153,9 @@ export const soundtrack: SoundtrackFactory = (ctx, out) => {
     glide(ctx, bus.gain, 1 + 1.8 * crush, 0.15)
     glide(ctx, cut.gain, p >= SILENCE ? 0 : 1, 0.01)
 
+    for (const f of INFALL) {
+      if (crossed(prev, p, f.at)) flyby(ctx, hits, f)
+    }
     for (const m of moments) {
       if (crossed(prev, p, m.at)) impact(ctx, hits, m)
     }
@@ -180,7 +165,7 @@ export const soundtrack: SoundtrackFactory = (ctx, out) => {
   return {
     update,
     stop: () => {
-      for (const node of sources) node.stop()
+      for (const part of parts) part.stop()
     },
   }
 }

@@ -5,8 +5,34 @@ import { create } from 'zustand'
 // or key press (the intro needs taps, so it is unlocked before any ending).
 
 /**
- * The master chain every soundtrack plays through: a gentle compressor and a
- * limiter so a loud moment can never clip. Shared with the offline renderer.
+ * A soft clipper for whatever the limiter's 2 ms attack lets through (the
+ * crack at the front of an impact): straight up to -2 dBFS, then a smooth
+ * knee that never passes -0.1 dBFS. It reads its input at half level, so
+ * peaks up to +6 dBFS still land on the curve instead of its flat ends.
+ */
+function softClip(ctx: BaseAudioContext) {
+  const n = 2048
+  const curve = new Float32Array(n)
+  const knee = 0.794 // -2 dBFS
+  const ceiling = 0.989 // -0.1 dBFS
+  for (let i = 0; i < n; i++) {
+    const x = ((i / (n - 1)) * 2 - 1) * 2
+    const a = Math.abs(x)
+    const y = a <= knee ? a : knee + (ceiling - knee) * Math.tanh((a - knee) / (ceiling - knee))
+    curve[i] = Math.sign(x) * y
+  }
+  const pre = ctx.createGain()
+  pre.gain.value = 0.5
+  const shaper = ctx.createWaveShaper()
+  shaper.curve = curve
+  pre.connect(shaper)
+  return { input: pre, output: shaper }
+}
+
+/**
+ * The master chain every soundtrack plays through: a gentle compressor, a
+ * limiter and a soft clipper so a loud moment can never clip. Shared with the
+ * offline renderer.
  */
 export function createMasterChain(ctx: BaseAudioContext) {
   const input = ctx.createGain()
@@ -22,7 +48,9 @@ export function createMasterChain(ctx: BaseAudioContext) {
   limiter.ratio.value = 20
   limiter.attack.value = 0.002
   limiter.release.value = 0.1
-  input.connect(glue).connect(limiter).connect(ctx.destination)
+  const clip = softClip(ctx)
+  input.connect(glue).connect(limiter).connect(clip.input)
+  clip.output.connect(ctx.destination)
   return input
 }
 

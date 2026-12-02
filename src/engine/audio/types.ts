@@ -8,6 +8,11 @@ export type Soundtrack = {
   update: (progress: number, playing: boolean) => void
   /** Stop every source. The player disconnects the output afterwards. */
   stop: () => void
+  /**
+   * Settles once any recordings the soundtrack uses have loaded (or failed).
+   * Live playback doesn't wait for it; the offline renderer does.
+   */
+  ready?: Promise<unknown>
 }
 
 /**

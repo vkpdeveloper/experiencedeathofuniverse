@@ -1,18 +1,24 @@
-import { db, glide, noise, oscillator, reverb } from '../../engine/audio/synth'
+import { db, filter, gain, glide, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { crackle, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { keyframes, lerp, smoothstep } from '../../engine/mapping'
 import { P } from './model'
 
-// The quietest ending. Each thing on screen has its own sound: the web of
-// galaxies a slow minor chord, the hidden circles fragile high tones, our
-// galaxy a warmer chord, the Sun a low roar, Earth a soft hum and sea. The
+// The quietest ending. Each thing on screen has its own sound, each made of
+// air resonating rather than electronic tones: the web of galaxies a slow
+// minor chord, the hidden circles fragile singing glass, our galaxy a warmer
+// chord, the Sun a churning, crackling roar, Earth a soft hum over the sea. The
 // edge itself makes no sound (it releases no energy). When it reaches
 // something, that thing's voices stop dead, as if muted mid-note. Inside:
 // nothing at all. Then, from far away, a faint hollow tone.
 
+/** Level curve in dB over progress; -70 and below is true silence. */
 const level = (points: [number, number][]) => {
   const curve = keyframes(points)
-  return (p: number) => db(curve(p))
+  return (p: number) => {
+    const d = curve(p)
+    return d <= -70 ? 0 : db(d)
+  }
 }
 
 /** 1 until progress `at`, then 0: a voice that the edge has reached. */
@@ -37,135 +43,105 @@ const earthLevel = level([[0.79, -70], [0.815, -30], [P.earth, -20], [EARTH_GONE
 const farLevel = level([[P.after + 0.004, -80], [P.after + 0.02, -21], [0.985, -22], [1, -28]])
 
 export const sound: SoundtrackFactory = (ctx, out) => {
-  const sources: (OscillatorNode | AudioBufferSourceNode)[] = []
-  const keep = <T extends OscillatorNode | AudioBufferSourceNode>(s: T) => {
-    sources.push(s)
-    return s
+  const parts: Stoppable[] = []
+  const keep = <T extends Stoppable>(part: T) => {
+    parts.push(part)
+    return part
   }
 
-  const trim = ctx.createGain()
-  trim.gain.value = db(8)
+  const trim = gain(ctx, db(8))
   trim.connect(out)
   // A short, dark room, so a muted voice leaves only a brief ghost. It is
   // muted too once Earth is gone: inside there is nothing to echo.
   const space = reverb(ctx, 2.8, 3)
-  const wet = ctx.createGain()
-  wet.gain.value = 0.35
+  const wet = gain(ctx, 0.35)
   space.connect(wet).connect(trim)
 
   /** A layer: input -> gain (its level) -> dry + reverb. */
   const layer = (input: AudioNode) => {
-    const g = ctx.createGain()
-    g.gain.value = 0
+    const g = gain(ctx)
     input.connect(g)
     g.connect(trim)
     g.connect(space)
     return g
   }
-  /** One voice of a chord with its own gain, so the edge can cut it alone. */
-  const voice = (type: OscillatorType, frequency: number, amount: number, into: AudioNode, detune = 0) => {
-    const g = ctx.createGain()
-    g.gain.value = amount
-    keep(oscillator(ctx, type, frequency, detune)).connect(g).connect(into)
+  /**
+   * One note of a chord, sung by air over a faint pure core, with its own
+   * gain so the edge can cut it alone.
+   */
+  const voice = (frequency: number, amount: number, into: AudioNode, q = 60) => {
+    const g = gain(ctx, amount)
+    g.connect(into)
+    const air = keep(resonance(ctx, [frequency], { q, rate: 0.15 + frequency / 4000 }))
+    air.out.gain.value = 1
+    air.out.connect(g)
+    keep(oscillator(ctx, 'sine', frequency)).connect(gain(ctx, 0.25)).connect(g)
     return { gain: g, amount }
-  }
-  /** A slow wobble added to a param, so nothing sits still. */
-  const wobble = (param: AudioParam, rate: number, depth: number) => {
-    const lfo = keep(oscillator(ctx, 'sine', rate))
-    const g = ctx.createGain()
-    g.gain.value = depth
-    lfo.connect(g).connect(param)
   }
 
   // ---- the cosmic web: D minor add 9, low and slow
-  const webFilter = ctx.createBiquadFilter()
-  webFilter.type = 'lowpass'
-  webFilter.Q.value = 0.8
+  const webFilter = filter(ctx, 'lowpass', 900, 0.8)
   const web = layer(webFilter)
-  const webVoices = [73.42, 110, 146.83, 174.61, 220, 329.63].map((f, i) =>
-    voice(i < 2 ? 'sawtooth' : 'triangle', f, i < 2 ? 0.12 : 0.22, webFilter, (i % 2 ? 1 : -1) * 5),
-  )
-  wobble(webFilter.frequency, 0.06, 220)
+  const webVoices = [73.42, 110, 146.83, 174.61, 220, 329.63].map((f) => voice(f, 0.38, webFilter))
+  keep(wander(ctx, webFilter.frequency, 220, 0.06))
 
   // ---- the dive: air rushing upward in pitch as the view plunges
-  const diveFilter = ctx.createBiquadFilter()
-  diveFilter.type = 'bandpass'
-  diveFilter.Q.value = 1.6
-  keep(noise(ctx, 'white')).connect(diveFilter)
-  const dive = layer(diveFilter)
+  const rush = keep(wind(ctx, 250, { whistle: 0.6, gusts: 0.5 }))
+  rush.out.gain.value = 0.8
+  const dive = layer(rush.out)
 
-  // ---- the hidden circles: fragile high tones, each beating slowly against a twin
-  const circleTone = ctx.createGain()
-  const circle = layer(circleTone)
+  // ---- the hidden circles: fragile singing glass, each note drifting on its own
   const circleFreqs = [1567.98, 1760, 2349.32, 2637.02]
-  const circleOscs = circleFreqs.map((f, i) => {
-    const am = ctx.createGain()
-    am.gain.value = 0.11
-    wobble(am.gain, 0.13 + i * 0.07, 0.1)
-    const pair = [keep(oscillator(ctx, 'sine', f)), keep(oscillator(ctx, 'sine', f, 3 + i))]
-    for (const osc of pair) osc.connect(am)
-    am.connect(circleTone)
-    return pair
-  })
+  const glass = keep(resonance(ctx, circleFreqs, { q: 220, tilt: 0, drift: 1, rate: 0.35 }))
+  glass.out.gain.value = 0.6
+  const circle = layer(glass.out)
 
   // ---- pinch-off: a soft breath drawn inward, cut off as the circle closes
-  const suckFilter = ctx.createBiquadFilter()
-  suckFilter.type = 'lowpass'
-  suckFilter.Q.value = 2
-  keep(noise(ctx, 'pink')).connect(suckFilter)
-  const suck = layer(suckFilter)
+  const breath = keep(wind(ctx, 3000, { whistle: 0.3, gusts: 0.3 }))
+  breath.out.gain.value = 1.5
+  const suck = layer(breath.out)
 
   // ---- our galaxy: warmer, major, closer
-  const homeFilter = ctx.createBiquadFilter()
-  homeFilter.type = 'lowpass'
-  homeFilter.frequency.value = 1800
+  const homeFilter = filter(ctx, 'lowpass', 1800)
   const home = layer(homeFilter)
-  const homeVoices = [146.83, 185, 220, 293.66, 440].map((f, i) => voice('triangle', f, 0.24, homeFilter, (i % 2 ? 1 : -1) * 4))
-  wobble(homeFilter.frequency, 0.09, 500)
+  const homeVoices = [146.83, 185, 220, 293.66, 440].map((f) => voice(f, 0.6, homeFilter))
+  keep(wander(ctx, homeFilter.frequency, 500, 0.09))
 
-  // ---- the Sun: a low roar of churning gas under two detuned saws
-  const sunFilter = ctx.createBiquadFilter()
-  sunFilter.type = 'lowpass'
-  sunFilter.Q.value = 0.9
+  // ---- the Sun: a low, churning roar of gas, crackling, over a deep resonance
+  const sunFilter = filter(ctx, 'lowpass', 1350, 0.9)
   const sun = layer(sunFilter)
-  voice('sawtooth', 55, 0.2, sunFilter, -7)
-  voice('sawtooth', 55, 0.2, sunFilter, 7)
-  voice('triangle', 82.41, 0.3, sunFilter)
-  const roarFilter = ctx.createBiquadFilter()
-  roarFilter.type = 'bandpass'
-  roarFilter.frequency.value = 220
-  roarFilter.Q.value = 0.8
-  const roarGain = ctx.createGain()
-  roarGain.gain.value = 1.4
-  keep(noise(ctx, 'brown')).connect(roarFilter).connect(roarGain).connect(sunFilter)
-  wobble(roarGain.gain, 0.21, 0.5)
+  const churn = keep(rumble(ctx, 260))
+  churn.out.gain.value = 0.6
+  churn.out.connect(sunFilter)
+  const flare = keep(wind(ctx, 220, { whistle: 0.3, gusts: 1 }))
+  flare.out.gain.value = 0.4
+  flare.out.connect(sunFilter)
+  const boil = keep(crackle(ctx, 900))
+  boil.out.gain.value = 0.25
+  boil.out.connect(sunFilter)
+  const sunAir = keep(resonance(ctx, [55, 82.41, 110], { q: 40, tilt: -3, drift: 0.5 }))
+  sunAir.out.gain.value = 0.6
+  sunAir.out.connect(sunFilter)
 
-  // ---- Earth: a soft dyad over the sound of the sea
-  const earthTone = ctx.createGain()
+  // ---- Earth: a soft dyad over the sound of the sea, waves rolling in
+  const earthTone = gain(ctx, 1)
   const earth = layer(earthTone)
-  voice('sine', 146.83, 0.35, earthTone)
-  voice('sine', 220.5, 0.22, earthTone)
-  const seaFilter = ctx.createBiquadFilter()
-  seaFilter.type = 'lowpass'
-  seaFilter.frequency.value = 700
-  const sea = ctx.createGain()
-  sea.gain.value = 0.6
-  keep(noise(ctx, 'pink')).connect(seaFilter).connect(sea).connect(earthTone)
-  wobble(sea.gain, 0.12, 0.45)
+  voice(146.83, 0.6, earthTone)
+  voice(220.5, 0.4, earthTone)
+  const sea = keep(wind(ctx, 450, { whistle: 0, gusts: 1 }))
+  sea.out.gain.value = 1.3
+  sea.out.connect(earthTone)
+  keep(wander(ctx, sea.out.gain, 0.6, 0.35))
 
   // ---- afterwards: hollow, airless, far away
-  const farTone = ctx.createGain()
+  const farTone = gain(ctx, 1)
   const far = layer(farTone)
-  const hollow = ctx.createBiquadFilter()
-  hollow.type = 'bandpass'
-  hollow.frequency.value = 330
-  hollow.Q.value = 9
-  const hollowGain = ctx.createGain()
-  hollowGain.gain.value = 2.2
-  keep(noise(ctx, 'pink')).connect(hollow).connect(hollowGain).connect(farTone)
-  wobble(hollow.frequency, 0.04, 40)
-  voice('sine', 36.71, 0.5, farTone)
-  voice('sine', 55.1, 0.25, farTone)
+  const hollow = keep(resonance(ctx, [330, 495], { q: 12, tilt: -6, drift: 0.2, rate: 0.05 }))
+  hollow.out.gain.value = 0.7
+  hollow.out.connect(farTone)
+  for (const [f, amount] of [[36.71, 0.5], [55.1, 0.25]] as const) {
+    keep(oscillator(ctx, 'sine', f)).connect(gain(ctx, amount)).connect(farTone)
+  }
 
   return {
     update(p) {
@@ -175,17 +151,15 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       webVoices.forEach((v, i) => glide(ctx, v.gain.gain, v.amount * (p < 0.2 ? 1 : until(p, WEB_CUTS[i])), 0.012))
 
       glide(ctx, dive.gain, diveLevel(p), 0.15)
-      glide(ctx, diveFilter.frequency, diveFreq(p), 0.15)
+      rush.pitch(diveFreq(p), 0.15)
 
       glide(ctx, circle.gain, circleLevel(p), 0.25)
       // The circles shrink as they pinch, so their notes rise a little.
       const squeeze = smoothstep(P.pinch, P.nucleate, p) * (p < P.edge ? 1 : 0)
-      circleOscs.forEach((pair, i) => {
-        for (const osc of pair) glide(ctx, osc.frequency, circleFreqs[i] * lerp(1, 1.12, squeeze), 0.3)
-      })
+      circleFreqs.forEach((f, i) => glass.pitch(i, f * lerp(1, 1.12, squeeze), 0.3))
 
       glide(ctx, suck.gain, p < P.nucleate ? suckLevel(p) : 0, p < P.nucleate ? 0.2 : 0.012)
-      glide(ctx, suckFilter.frequency, suckCutoff(p), 0.2)
+      breath.pitch(suckCutoff(p) * 0.6, 0.2)
 
       glide(ctx, home.gain, homeLevel(p), 0.4)
       homeVoices.forEach((v, i) => glide(ctx, v.gain.gain, v.amount * (i < HOME_CUTS.length ? until(p, HOME_CUTS[i]) : 1), 0.012))
@@ -201,7 +175,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, far.gain, p > P.after ? farLevel(p) : 0, 0.6)
     },
     stop() {
-      for (const s of sources) s.stop()
+      for (const part of parts) part.stop()
     },
   }
 }

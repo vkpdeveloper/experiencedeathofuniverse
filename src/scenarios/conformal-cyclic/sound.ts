@@ -1,15 +1,19 @@
-import { crossed, db, glide, impact, noise, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain as gainNode, glide, noiseBuffer, oscillator, reverb, type Stoppable } from '../../engine/audio/synth'
+import { crackle, impact, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { keyframes, smoothstep } from '../../engine/mapping'
 import { BhKind, blackHoles, largestLogMass } from './catalog'
 import { P_CROSS, progressAtLogAge } from './physics'
 
-// Serene and existential. Glassy tones while the stars live; a soft bell for
-// each black hole's final burst (smaller holes are hotter, so they ring
-// higher); after the last, deepest bell, only a pure, sourceless hum. The
-// rescaling is one slow, impossible rise from low and cold to high and
-// blinding, and the new aeon opens as a warm, vast chord. Every continuous
-// layer is a function of progress, so scrubbing sounds right.
+// Serene and existential. Air singing in glassy chords while the stars live,
+// a deep gravitational groan under the black-hole era, and a struck glass
+// bowl for each black hole's final burst (smaller holes are hotter, so they
+// ring higher). After the last, deepest bell there is no matter left to
+// make a sound with, only light: so from here on the tones are pure, a
+// sourceless hum. The rescaling is one slow, impossible rise from low and
+// cold to high and blinding, and the new aeon opens as a vast chord of air
+// over the fireball's roar and crackle. Every continuous layer is a function
+// of progress, so scrubbing sounds right.
 
 /** Level curve in dB over progress; -60 and below is silent. */
 const level = (points: [number, number][]) => {
@@ -116,6 +120,15 @@ function bell(ctx: BaseAudioContext, dest: AudioNode, { hz, gain, decay }: Omit<
     osc.stop(t + decay * life)
     last = osc
   }
+  // The soft tick of the strike.
+  const strike = ctx.createBufferSource()
+  strike.buffer = noiseBuffer(ctx, 'white')
+  const strikeEnv = ctx.createGain()
+  strikeEnv.gain.setValueAtTime(gain * 0.6, t)
+  strikeEnv.gain.exponentialRampToValueAtTime(1e-4, t + 0.02)
+  strike.connect(filter(ctx, 'bandpass', Math.min(hz * 4, 9000), 1.5)).connect(strikeEnv).connect(pan)
+  strike.start(t, Math.random() * 5)
+  strike.stop(t + 0.03)
   if (last) last.onended = () => pan.disconnect()
 }
 
@@ -124,8 +137,8 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
   const out = ctx.createGain()
   out.gain.value = db(-10)
   out.connect(destination)
-  const sources: AudioScheduledSourceNode[] = []
-  const start = <T extends AudioScheduledSourceNode>(node: T) => {
+  const sources: Stoppable[] = []
+  const start = <T extends Stoppable>(node: T) => {
     sources.push(node)
     return node
   }
@@ -145,28 +158,31 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
     return g
   }
 
-  // Glassy pad: A minor add 9, soft triangles.
+  // Glassy pad: A minor add 9, sung by air, over a faint pure core.
   const pad = bus(0.8)
-  const padFilter = ctx.createBiquadFilter()
-  padFilter.type = 'lowpass'
-  padFilter.Q.value = 0.3
+  const padFilter = filter(ctx, 'lowpass', 2600, 0.3)
   padFilter.connect(pad)
-  for (const [hz, detune] of [[110, -4], [164.8, 3], [246.9, -2], [261.6, 5], [329.6, -3]] as const) {
-    start(oscillator(ctx, 'triangle', hz, detune)).connect(padFilter)
-  }
+  const PAD = [110, 164.8, 246.9, 261.6, 329.6]
+  const padAir = start(resonance(ctx, PAD, { q: 70, tilt: -1.5, rate: 0.14 }))
+  padAir.out.gain.value = 2.5
+  padAir.out.connect(padFilter)
+  for (const hz of PAD.slice(0, 2)) start(oscillator(ctx, 'sine', hz)).connect(gainNode(ctx, 0.3)).connect(padFilter)
 
-  // Eerie high glass, swelling slowly in and out.
+  // Eerie high glass, each partial swelling in and out on its own.
   const glass = bus(1.6)
-  start(oscillator(ctx, 'sine', 1318.5)).connect(glass)
-  start(oscillator(ctx, 'sine', 1975.5, 6)).connect(glass)
-  const glassLfo = start(oscillator(ctx, 'sine', 0.09))
-  const glassDepth = ctx.createGain()
-  glassDepth.gain.value = 0
-  glassLfo.connect(glassDepth).connect(glass.gain)
+  const glassAir = start(resonance(ctx, [1318.5, 1975.5], { q: 200, tilt: 0, drift: 1, rate: 0.12 }))
+  glassAir.out.gain.value = 2.5
+  glassAir.out.connect(glass)
 
+  // Gravity: a deep groan of air and ground under the black-hole era.
   const drone = bus(0.5)
-  start(oscillator(ctx, 'sine', 55)).connect(drone)
-  start(oscillator(ctx, 'sine', 82.4, 4)).connect(drone)
+  const groan = start(resonance(ctx, [55, 82.4, 110], { q: 80, tilt: -4, drift: 0.3, rate: 0.1 }))
+  groan.out.gain.value = 1.5
+  groan.out.connect(drone)
+  start(oscillator(ctx, 'sine', 55)).connect(gainNode(ctx, 0.5)).connect(drone)
+  const ground = start(rumble(ctx, 90))
+  ground.out.gain.value = 0.5
+  ground.out.connect(drone)
 
   // Only light: a pure hum with no source, beating slowly between the ears.
   const hum = bus(0.3)
@@ -195,26 +211,32 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
     o.connect(g)
     return { o, g }
   })
+  // The blinding approach: a high rushing wind, the new aeon's heat.
   const hiss = bus(0.4)
-  const hissFilter = ctx.createBiquadFilter()
-  hissFilter.type = 'highpass'
-  hissFilter.frequency.value = 4000
-  start(noise(ctx, 'white')).connect(hissFilter).connect(hiss)
+  const glare = start(wind(ctx, 6000, { whistle: 0.4, gusts: 0.4 }))
+  glare.out.gain.value = 1
+  glare.out.connect(hiss)
 
-  // The new aeon: a warm, vast D major chord and the fireball's roar.
+  // The new aeon: a warm, vast D major chord of air (two detuned choirs over
+  // a pure core) and the fireball's roar and crackle.
   const swell = bus(0.9)
-  const swellFilter = ctx.createBiquadFilter()
-  swellFilter.type = 'lowpass'
-  swellFilter.Q.value = 0.5
+  const swellFilter = filter(ctx, 'lowpass', 5000, 0.5)
   swellFilter.connect(swell)
-  for (const [hz, detune] of [[73.4, -6], [110, 5], [146.8, -3], [185, 7], [220, -5], [293.7, 4]] as const) {
-    start(oscillator(ctx, 'sawtooth', hz, detune)).connect(swellFilter)
+  const SWELL = [73.4, 110, 146.8, 185, 220, 293.7]
+  for (const [cents, q] of [[-6, 40], [6, 75]] as const) {
+    const choir = start(resonance(ctx, SWELL, { q, tilt: -1, rate: 0.2 }))
+    choir.out.gain.value = 1.3
+    choir.tune(cents, 0.01)
+    choir.out.connect(swellFilter)
   }
+  for (const hz of SWELL.slice(0, 3)) start(oscillator(ctx, 'sine', hz)).connect(gainNode(ctx, 0.17)).connect(swellFilter)
   const roar = bus(0.5)
-  const roarFilter = ctx.createBiquadFilter()
-  roarFilter.type = 'lowpass'
-  roarFilter.frequency.value = 500
-  start(noise(ctx, 'brown')).connect(roarFilter).connect(roar)
+  const fireball = start(rumble(ctx, 500))
+  fireball.out.gain.value = 0.6
+  fireball.out.connect(roar)
+  const sparks = start(crackle(ctx, 3000))
+  sparks.out.gain.value = 0.4
+  sparks.out.connect(roar)
 
   const chimeBus = bus(1.2)
   chimeBus.gain.value = 1
@@ -225,9 +247,7 @@ export const sound: SoundtrackFactory = (ctx, destination) => {
       const g = (param: AudioParam, v: number, s = 0.15) => glide(ctx, param, v, s)
       g(pad.gain, padLevel(p))
       g(padFilter.frequency, padCutoff(p), 0.5)
-      const glassBase = glassLevel(p)
-      g(glass.gain, glassBase * 0.6)
-      g(glassDepth.gain, glassBase * 0.4)
+      g(glass.gain, glassLevel(p))
       g(drone.gain, droneLevel(p), 0.04)
       g(hum.gain, humLevel(p), 0.4)
 

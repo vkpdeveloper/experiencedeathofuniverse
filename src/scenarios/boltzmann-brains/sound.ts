@@ -1,4 +1,5 @@
-import { crossed, db, glide, impact, noise, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain, glide, noise, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { crackle, impact, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { keyframes, smoothstep } from '../../engine/mapping'
 import { createRng, deriveSeed } from '../../engine/random'
@@ -6,12 +7,14 @@ import { sessionSeed } from '../../engine/route'
 import { blackHoleFlashes, pairTimes } from './clouds'
 import { BRAIN, P, RECUR } from './physics'
 
-// Existential and eerie. A warm open chord for today's sky that cools, sinks
-// and fades with the stars; glass notes as the last black holes pop; then an
-// almost silent void, a low hum with faint crackles, every fluctuation a
-// fragile glassy flicker. The brain is a whispering choir that forms, thinks
-// in a few trembling notes and dissolves. The recurrence is a slow rising
-// swell that lands exactly on the opening sound: every layer's level, pitch
+// Existential and eerie. A warm open chord of resonating air for today's sky
+// that cools, sinks and fades with the stars; glass notes as the last black
+// holes pop; then an almost silent void, a low hum and dark air with the
+// faint, endless crackle of the thermal bath, every fluctuation a fragile
+// glassy flicker. The brain is a whispering choir (voices through a vocal
+// tract) that forms, thinks in a few trembling notes and dissolves. A whole
+// star roars and crackles as it ignites. The recurrence is a slow rising
+// rush of wind that lands exactly on the opening sound: every layer's level, pitch
 // and filter is a function of progress, equal at progress 0 and from P.home on.
 
 const level = (points: [number, number][]) => {
@@ -51,7 +54,7 @@ const thoughtAt = (p: number) => {
   return THOUGHT[Math.floor(k * THOUGHT.length)]
 }
 
-type Source = OscillatorNode | AudioBufferSourceNode
+type Source = Stoppable
 
 export const sound: SoundtrackFactory = (ctx, out) => {
   const sources: Source[] = []
@@ -60,70 +63,51 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     return s
   }
 
-  const bus = ctx.createGain()
+  const bus = gain(ctx, 1)
   bus.connect(out)
   const space = reverb(ctx, 8, 2.2)
-  const wet = ctx.createGain()
-  wet.gain.value = 0.6
+  const wet = gain(ctx, 0.6)
   space.connect(wet).connect(out)
   const send = (node: AudioNode, dry = 1) => {
-    const g = ctx.createGain()
-    g.gain.value = dry
-    node.connect(g).connect(bus)
+    node.connect(gain(ctx, dry)).connect(bus)
     node.connect(space)
   }
   const layer = (input: AudioNode, dry = 1) => {
-    const g = ctx.createGain()
-    g.gain.value = 0
+    const g = gain(ctx)
     input.connect(g)
     send(g, dry)
     return g
   }
 
-  // ---- the opening sky: A add9, soft and wide
-  const skyFilter = ctx.createBiquadFilter()
-  skyFilter.type = 'lowpass'
-  skyFilter.Q.value = 0.6
+  // ---- the opening sky: A add9, sung by air, soft and wide, over a pure root
+  const skyFilter = filter(ctx, 'lowpass', 2400, 0.6)
   const sky = layer(skyFilter, 0.8)
-  const skyVoices = [110, 164.81, 246.94, 277.18, 329.63].map((f, i) => {
-    const osc = keep(oscillator(ctx, i === 0 ? 'sawtooth' : 'triangle', f))
-    const g = ctx.createGain()
-    g.gain.value = i === 0 ? 0.18 : 0.3
-    osc.connect(g).connect(skyFilter)
-    return osc
-  })
-  const breath = keep(oscillator(ctx, 'sine', 0.06))
-  const breathDepth = ctx.createGain()
-  breathDepth.gain.value = 180
-  breath.connect(breathDepth).connect(skyFilter.frequency)
+  const skyAir = keep(resonance(ctx, [110, 164.81, 246.94, 277.18, 329.63], { q: 60, tilt: -1.5, rate: 0.12 }))
+  skyAir.out.gain.value = 0.75
+  skyAir.out.connect(skyFilter)
+  const skyRoot = keep(oscillator(ctx, 'sine', 110))
+  skyRoot.connect(gain(ctx, 0.15)).connect(skyFilter)
+  keep(wander(ctx, skyFilter.frequency, 180, 0.08))
 
-  const shimmerSum = ctx.createGain()
-  const shimmer = layer(shimmerSum, 0.4)
-  for (const [f, rate] of [[1318.5, 0.09], [1760, 0.13], [2489, 0.21]]) {
-    const am = ctx.createGain()
-    am.gain.value = 0.5
-    const lfo = keep(oscillator(ctx, 'sine', rate))
-    const depth = ctx.createGain()
-    depth.gain.value = 0.5
-    lfo.connect(depth).connect(am.gain)
-    keep(oscillator(ctx, 'sine', f)).connect(am).connect(shimmerSum)
-  }
+  const starlight = keep(resonance(ctx, [1318.5, 1760, 2489], { q: 160, tilt: -1.5, drift: 1, rate: 0.4 }))
+  starlight.out.gain.value = 2
+  const shimmer = layer(starlight.out, 0.4)
 
-  // ---- the void: a beating low hum and dark air
-  const voidSum = ctx.createGain()
+  // ---- the void: a beating low hum of air over a pure root, and dark air
+  const voidSum = gain(ctx, 1)
   const hum = layer(voidSum, 1)
-  for (const f of [55, 110, 110.4, 164.8]) {
-    const g = ctx.createGain()
-    g.gain.value = f > 150 ? 0.15 : f > 100 ? 0.3 : 0.35
-    keep(oscillator(ctx, 'sine', f)).connect(g).connect(voidSum)
-  }
-  const airFilter = ctx.createBiquadFilter()
-  airFilter.type = 'bandpass'
-  airFilter.frequency.value = 420
-  airFilter.Q.value = 1.2
-  const airGain = ctx.createGain()
-  airGain.gain.value = 1.4
-  keep(noise(ctx, 'pink')).connect(airFilter).connect(airGain).connect(voidSum)
+  const humAir = keep(resonance(ctx, [55, 110, 110.4, 164.8], { q: 100, tilt: -3, drift: 0.3, rate: 0.1 }))
+  humAir.out.gain.value = 1
+  humAir.out.connect(voidSum)
+  keep(oscillator(ctx, 'sine', 55)).connect(gain(ctx, 0.3)).connect(voidSum)
+  const darkAir = keep(wind(ctx, 420, { whistle: 0.3, gusts: 0.6 }))
+  darkAir.out.gain.value = 0.8
+  darkAir.out.connect(voidSum)
+  // The thermal bath: a faint, endless crackle.
+  const bath = keep(crackle(ctx, 4000))
+  bath.out.gain.value = 1
+  const bathLevel = layer(bath.out, 0.8)
+  glide(ctx, bath.density, 0.35, 0.01)
 
   // ---- the brain: a detuned vocal cluster through two formants, plus a whisper
   const formantA = ctx.createBiquadFilter()
@@ -153,47 +137,31 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     return osc
   })
   const lead = choirVoices[4]
-  const whisperFilter = ctx.createBiquadFilter()
-  whisperFilter.type = 'bandpass'
-  whisperFilter.frequency.value = 2600
-  whisperFilter.Q.value = 3
-  const whisperAm = ctx.createGain()
-  whisperAm.gain.value = 0.6
-  const whisperLfo = keep(oscillator(ctx, 'sine', 0.7))
-  const whisperDepth = ctx.createGain()
-  whisperDepth.gain.value = 0.4
-  whisperLfo.connect(whisperDepth).connect(whisperAm.gain)
-  keep(noise(ctx, 'white')).connect(whisperFilter).connect(whisperAm)
-  const whisper = layer(whisperAm, 0.4)
+  // Breath through the same mouth: a whisper that comes and goes.
+  const breathy = keep(wind(ctx, 2600, { whistle: 0.5, gusts: 1 }))
+  breathy.out.gain.value = 1
+  const whisper = layer(breathy.out, 0.4)
 
-  // ---- a whole star: a deep warm fifth with a roar
-  const starFilter = ctx.createBiquadFilter()
-  starFilter.type = 'lowpass'
-  starFilter.Q.value = 0.8
+  // ---- a whole star: a deep warm fifth of air over a churning, crackling roar
+  const starFilter = filter(ctx, 'lowpass', 150, 0.8)
   const star = layer(starFilter, 1)
-  for (const [f, type, gain] of [[73.42, 'sawtooth', 0.25], [110, 'sawtooth', 0.18], [146.83, 'triangle', 0.3]] as const) {
-    const g = ctx.createGain()
-    g.gain.value = gain
-    keep(oscillator(ctx, type, f, f > 100 ? 5 : -5)).connect(g).connect(starFilter)
-  }
-  const roarGain = ctx.createGain()
-  roarGain.gain.value = 0.5
-  keep(noise(ctx, 'brown')).connect(roarGain).connect(starFilter)
+  const starAir = keep(resonance(ctx, [73.42, 110, 146.83], { q: 45, tilt: -2, drift: 0.5 }))
+  starAir.out.gain.value = 0.6
+  starAir.out.connect(starFilter)
+  keep(oscillator(ctx, 'sine', 73.42)).connect(gain(ctx, 0.3)).connect(starFilter)
+  const starRoar = keep(rumble(ctx, 900))
+  starRoar.out.gain.value = 0.35
+  starRoar.out.connect(starFilter)
+  const starFire = keep(crackle(ctx, 1500))
+  starFire.out.gain.value = 0.15
+  starFire.out.connect(starFilter)
 
-  // ---- the recurrence swell
-  const swellFilter = ctx.createBiquadFilter()
-  swellFilter.type = 'bandpass'
-  swellFilter.Q.value = 2
-  keep(noise(ctx, 'pink')).connect(swellFilter)
-  const swellTone = ctx.createGain()
-  const swellAir = ctx.createGain()
-  swellAir.gain.value = 4
-  swellFilter.connect(swellAir).connect(swellTone)
-  for (const f of [220, 330]) {
-    const g = ctx.createGain()
-    g.gain.value = 0.12
-    keep(oscillator(ctx, 'sine', f)).connect(g).connect(swellTone)
-  }
+  // ---- the recurrence swell: a rising rush of wind over a faint fifth
+  const swellTone = gain(ctx, 1)
+  const rush = keep(wind(ctx, 180, { whistle: 1, gusts: 0.5 }))
+  rush.out.gain.value = 0.8
+  rush.out.connect(swellTone)
+  for (const f of [220, 330]) keep(oscillator(ctx, 'sine', f)).connect(gain(ctx, 0.12)).connect(swellTone)
   const swell = layer(swellTone, 0.7)
 
   // ---- one-shots
@@ -206,37 +174,31 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   }
 
   /** A fragile glass note: a few inharmonic partials, struck softly. */
-  const glass = (frequency: number, gain: number, decay = 2.5, x = 0) => {
+  const glass = (frequency: number, loudness: number, decay = 2.5, x = 0) => {
     const t = ctx.currentTime
-    const env = ctx.createGain()
+    const env = gain(ctx)
     env.gain.setValueAtTime(0, t)
-    env.gain.linearRampToValueAtTime(gain, t + 0.004)
+    env.gain.linearRampToValueAtTime(loudness, t + 0.004)
     env.gain.exponentialRampToValueAtTime(1e-4, t + decay)
     const panner = pan(env, x)
     for (const [ratio, amount] of [[1, 1], [2.76, 0.35], [5.4, 0.15], [8.9, 0.06]]) {
       const osc = ctx.createOscillator()
       osc.frequency.value = frequency * ratio
-      const g = ctx.createGain()
-      g.gain.value = amount
-      osc.connect(g).connect(env)
+      osc.connect(gain(ctx, amount)).connect(env)
       osc.start(t)
       osc.stop(t + decay + 0.05)
       if (ratio === 1) osc.onended = () => panner.disconnect()
     }
   }
 
-  /** A crackle of the thermal bath: a few milliseconds of filtered noise. */
-  const crackle = (gain: number, frequency: number, x: number) => {
+  /** A pair annihilating: a few milliseconds of bright filtered noise. */
+  const snap = (loudness: number, frequency: number, x: number) => {
     const t = ctx.currentTime
     const src = noise(ctx, 'white')
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'bandpass'
-    filter.frequency.value = frequency
-    filter.Q.value = 1.5
-    const env = ctx.createGain()
-    env.gain.setValueAtTime(gain, t)
+    const env = gain(ctx)
+    env.gain.setValueAtTime(loudness, t)
     env.gain.exponentialRampToValueAtTime(1e-4, t + 0.03)
-    src.connect(filter).connect(env)
+    src.connect(filter(ctx, 'bandpass', frequency, 1.5)).connect(env)
     const panner = pan(env, x)
     src.stop(t + 0.04)
     src.onended = () => panner.disconnect()
@@ -265,7 +227,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     at(start, () => glass(note, 0.04, 1.2, x))
     at(end, () => {
       glass(note * 1.5, 0.07, 1.8, x)
-      crackle(0.12, 5000, x)
+      snap(0.12, 5000, x)
     })
   }
   // Atoms, a molecule, water, a grain of dust: each a soft glass chord as it forms.
@@ -274,13 +236,6 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glass(f, 0.06, 3.5, -0.3)
       glass(f * 1.5, 0.035, 3.5, 0.3)
     })
-  }
-  // The thermal bath crackles all through the void.
-  for (let t = H; t < 0.84; t += rng.range(0.0005, 0.003)) {
-    const gain = 0.04 + 0.12 * rng.next() ** 3
-    const f = rng.range(1800, 7000)
-    const x = rng.range(-0.9, 0.9)
-    at(t, () => crackle(gain, f, x))
   }
   // The star ignites.
   at(0.733, () => impact(ctx, bus, { gain: 0.22, pitch: 40, decay: 5, noiseAmount: 0.7, brightness: 900 }))
@@ -294,9 +249,12 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, sky.gain, skyLevel(p), 0.4)
       glide(ctx, skyFilter.frequency, skyCutoff(p), 0.4)
       const detune = skyDetune(p)
-      for (const osc of skyVoices) glide(ctx, osc.detune, detune, 0.4)
+      skyAir.tune(detune, 0.4)
+      glide(ctx, skyRoot.detune, detune, 0.4)
       glide(ctx, shimmer.gain, shimmerLevel(p), 0.4)
       glide(ctx, hum.gain, voidLevel(p), 0.5)
+      // The thermal bath crackles all through the void.
+      glide(ctx, bathLevel.gain, db(-30) * smoothstep(H - 0.005, H + 0.01, p) * (1 - smoothstep(0.83, 0.84, p)), 0.3)
 
       glide(ctx, choir.gain, choirLevel(p), 0.3)
       glide(ctx, whisper.gain, whisperLevel(p), 0.3)
@@ -310,7 +268,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, star.gain, starLevel(p), 0.3)
       glide(ctx, starFilter.frequency, starCutoff(p), 0.3)
       glide(ctx, swell.gain, swellLevel(p), 0.4)
-      glide(ctx, swellFilter.frequency, swellFreq(p), 0.4)
+      rush.pitch(swellFreq(p), 0.4)
 
       // One-shots, only while watching forward. After a jump, skip to the new spot.
       if (p < prev || p - prev >= 0.02) {

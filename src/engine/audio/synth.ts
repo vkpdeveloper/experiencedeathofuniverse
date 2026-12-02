@@ -1,7 +1,11 @@
 // Small building blocks for procedural soundtracks (Web Audio only, no
 // samples). Everything takes a BaseAudioContext so it also renders offline.
+// The physical textures built from these live in textures.ts.
 
 export type NoiseColor = 'white' | 'pink' | 'brown'
+
+/** Anything a soundtrack has to end in stop(): sources and textures alike. */
+export type Stoppable = { stop: () => void }
 
 const noiseCache = new WeakMap<BaseAudioContext, Map<NoiseColor, AudioBuffer>>()
 
@@ -61,19 +65,101 @@ export function oscillator(ctx: BaseAudioContext, type: OscillatorType, frequenc
   return osc
 }
 
-/** A large, dark stereo space: exponentially decaying noise as the impulse response. */
+export function gain(ctx: BaseAudioContext, value = 0) {
+  const g = ctx.createGain()
+  g.gain.value = value
+  return g
+}
+
+export function filter(ctx: BaseAudioContext, type: BiquadFilterType, frequency: number, q = 0.7) {
+  const f = ctx.createBiquadFilter()
+  f.type = type
+  f.frequency.value = frequency
+  f.Q.value = q
+  return f
+}
+
+/**
+ * A huge stereo space, modelled on a real hall: a short pre-delay, a few
+ * discrete early echoes that differ per ear, then a dense diffuse tail that
+ * decays exponentially and darkens as it goes (air and walls swallow the
+ * highs first). `decay` is how fast the tail falls (higher is shorter).
+ * The convolver normalizes its loudness, so send levels keep their meaning.
+ */
 export function reverb(ctx: BaseAudioContext, seconds = 6, decay = 3) {
-  const length = Math.floor(ctx.sampleRate * seconds)
-  const ir = ctx.createBuffer(2, length, ctx.sampleRate)
+  const rate = ctx.sampleRate
+  const length = Math.floor(rate * seconds)
+  const preDelay = Math.floor(rate * 0.032)
+  const ir = ctx.createBuffer(2, length, rate)
+  const k = 2 * decay
   for (let ch = 0; ch < 2; ch++) {
     const data = ir.getChannelData(ch)
-    for (let i = 0; i < length; i++) {
-      data[i] = (Math.random() * 2 - 1) * (1 - i / length) ** decay
+    for (let e = 0; e < 9; e++) {
+      const at = preDelay + Math.floor(rate * (0.006 + 0.11 * Math.random() ** 1.4))
+      data[at] += (Math.random() < 0.5 ? -1 : 1) * 0.5 * (1 - e / 10)
+    }
+    let lp = 0
+    for (let i = preDelay; i < length; i++) {
+      const x = (i - preDelay) / (length - preDelay)
+      const cutoff = 350 + 8500 * Math.exp(-4.5 * x)
+      const a = 1 - Math.exp((-2 * Math.PI * cutoff) / rate)
+      lp += a * (Math.random() * 2 - 1 - lp)
+      // Diffuse build-up over ~70 ms, exponential fall, a soft fade at the very end.
+      const swell = Math.min(1, (i - preDelay) / (rate * 0.07))
+      const tailFade = Math.min(1, (1 - x) / 0.08)
+      data[i] += lp * Math.sqrt((2 - a) / a) * 0.58 * swell * Math.exp(-k * x) * tailFade
     }
   }
   const convolver = ctx.createConvolver()
   convolver.buffer = ir
   return convolver
+}
+
+const WANDER_SECONDS = 32
+const wanderCache = new WeakMap<BaseAudioContext, AudioBuffer>()
+
+/** 32 s of smooth random motion in -1..1 (one new random point per second), looping seamlessly. */
+function wanderBuffer(ctx: BaseAudioContext) {
+  const cached = wanderCache.get(ctx)
+  if (cached) return cached
+  const rate = 8000
+  const length = rate * WANDER_SECONDS
+  const buffer = ctx.createBuffer(1, length, rate)
+  const data = buffer.getChannelData(0)
+  const n = WANDER_SECONDS
+  const points = Array.from({ length: n }, () => Math.random() * 2 - 1)
+  for (let i = 0; i < length; i++) {
+    const t = (i / length) * n
+    const j = Math.floor(t)
+    const f = t - j
+    const p0 = points[(j - 1 + n) % n]
+    const p1 = points[j % n]
+    const p2 = points[(j + 1) % n]
+    const p3 = points[(j + 2) % n]
+    // Catmull-Rom: smooth, no stop-start at the points.
+    const v =
+      0.5 * (2 * p1 + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f)
+    data[i] = Math.max(-1, Math.min(1, v))
+  }
+  wanderCache.set(ctx, buffer)
+  return buffer
+}
+
+/**
+ * Adds smooth random motion to a param: about `rate` changes per second,
+ * swinging up to `depth` either way. Real things drift and gust; sine LFOs
+ * are what make a sound read as a synthesizer.
+ */
+export function wander(ctx: BaseAudioContext, target: AudioParam | readonly AudioParam[], depth: number, rate = 1) {
+  const source = ctx.createBufferSource()
+  source.buffer = wanderBuffer(ctx)
+  source.loop = true
+  source.playbackRate.value = rate
+  const amount = gain(ctx, depth)
+  source.connect(amount)
+  for (const param of Array.isArray(target) ? target : [target]) amount.connect(param)
+  source.start(ctx.currentTime, Math.random() * WANDER_SECONDS)
+  return { depth: amount.gain, rate: source.playbackRate, stop: (when?: number) => source.stop(when) }
 }
 
 const lastTarget = new WeakMap<AudioParam, number>()
@@ -98,41 +184,3 @@ export const crossed = (prev: number, now: number, at: number) => prev < at && n
 
 /** Decibels to gain. */
 export const db = (decibels: number) => 10 ** (decibels / 20)
-
-/**
- * A one-shot boom: a falling sine thump plus a burst of filtered noise.
- * Cleans itself up when it ends.
- */
-export function impact(
-  ctx: BaseAudioContext,
-  out: AudioNode,
-  { gain = 1, pitch = 45, decay = 3, noiseAmount = 0.5, brightness = 1200 } = {},
-) {
-  const t = ctx.currentTime
-  const env = ctx.createGain()
-  env.gain.setValueAtTime(0, t)
-  env.gain.linearRampToValueAtTime(gain, t + 0.01)
-  env.gain.exponentialRampToValueAtTime(1e-4, t + decay)
-  env.connect(out)
-
-  const thump = ctx.createOscillator()
-  thump.frequency.setValueAtTime(pitch * 3, t)
-  thump.frequency.exponentialRampToValueAtTime(pitch, t + 0.25)
-  thump.connect(env)
-  thump.start(t)
-  thump.stop(t + decay)
-
-  const burst = ctx.createBufferSource()
-  burst.buffer = noiseBuffer(ctx, 'pink')
-  const filter = ctx.createBiquadFilter()
-  filter.type = 'lowpass'
-  filter.frequency.setValueAtTime(brightness, t)
-  filter.frequency.exponentialRampToValueAtTime(80, t + decay)
-  const burstGain = ctx.createGain()
-  burstGain.gain.value = noiseAmount
-  burst.connect(filter).connect(burstGain).connect(env)
-  burst.start(t)
-  burst.stop(t + decay)
-
-  thump.onended = () => env.disconnect()
-}

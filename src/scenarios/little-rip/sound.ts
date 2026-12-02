@@ -1,5 +1,6 @@
 import { clamp, smoothstep } from '../../engine/mapping'
-import { crossed, db, glide, impact, noise, noiseBuffer, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain, glide, noise, noiseBuffer, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { crackle, creak, impact, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { glowLevel } from './HorizonGlow'
 import {
@@ -25,11 +26,13 @@ import {
   timeAt,
 } from './model'
 
-// Patient, endless dread. A low tone whose partials are stretched further and
-// further apart (and slowly sinks) while an endless rising glissando climbs
-// above it: the spectrum itself is pulled apart. Each bond creaks as it lets
-// go, at the moment it lets go on screen. Nothing resolves: at the last frame
-// everything is still rising.
+// Patient, endless dread. A low tone, sung by resonating air, whose partials
+// are stretched further and further apart (and slowly sinks) while an
+// endless rising glissando of howling wind tones climbs above it: the
+// spectrum itself is pulled apart. A wind that grows with the pull; a thin
+// friction squeal on whatever is about to break; each bond creaks like a
+// ship's timber as it lets go, at the moment it lets go on screen. Nothing
+// resolves: at the last frame everything is still rising.
 
 const release = (omega: number) => progressAt(releaseTime(omega))
 const P_PROTON = release(protonOmega)
@@ -76,35 +79,6 @@ const SNAPS: Snap[] = []
   }
 }
 
-/** Stick-slip creak: a slow sawtooth (each tooth a slip) ringing a resonant body. */
-function creak(ctx: BaseAudioContext, out: AudioNode, { pitch, rate, seconds, gain }: Creak) {
-  const t = ctx.currentTime
-  const env = ctx.createGain()
-  env.gain.setValueAtTime(0, t)
-  env.gain.linearRampToValueAtTime(gain, t + 0.15)
-  env.gain.setValueAtTime(gain, t + seconds * 0.45)
-  env.gain.exponentialRampToValueAtTime(1e-4, t + seconds)
-  env.connect(out)
-
-  const slip = ctx.createOscillator()
-  slip.type = 'sawtooth'
-  // The slips speed up as the bond gives, then the last few come slowly.
-  slip.frequency.setValueAtTime(rate * 0.6, t)
-  slip.frequency.linearRampToValueAtTime(rate * 1.8, t + seconds * 0.5)
-  slip.frequency.exponentialRampToValueAtTime(rate * 0.4, t + seconds)
-  for (const [ratio, q] of [[1, 14], [1.53, 10]] as const) {
-    const body = ctx.createBiquadFilter()
-    body.type = 'bandpass'
-    body.Q.value = q
-    body.frequency.setValueAtTime(pitch * ratio, t)
-    body.frequency.exponentialRampToValueAtTime(pitch * ratio * 0.72, t + seconds)
-    slip.connect(body).connect(env)
-  }
-  slip.start(t)
-  slip.stop(t + seconds)
-  slip.onended = () => env.disconnect()
-}
-
 /** A string snapping: a sharp crack with a short ringing tail. */
 function snap(ctx: BaseAudioContext, out: AudioNode, { gain, brightness }: Snap) {
   const t = ctx.currentTime
@@ -128,98 +102,78 @@ const SHEPARD = 7
 const SHEPARD_BASE = 27.5
 
 export const sound: SoundtrackFactory = (ctx, out) => {
-  const bus = ctx.createGain()
+  const parts: Stoppable[] = []
+  const keep = <T extends Stoppable>(part: T) => {
+    parts.push(part)
+    return part
+  }
+  const bus = gain(ctx, 1)
   bus.connect(out)
   // A ducking stage after everything, for the silence when the protons tear.
-  const duck = ctx.createGain()
+  const duck = gain(ctx, 1)
   duck.connect(bus)
   const space = reverb(ctx, 7, 2.5)
-  const wet = ctx.createGain()
-  wet.gain.value = db(-6)
+  const wet = gain(ctx, db(-6))
   space.connect(wet).connect(duck)
-  const send = ctx.createGain()
+  const send = gain(ctx, 1)
   send.connect(space)
   send.connect(duck)
 
-  // --- The stretched tone: partials at f0 * n^(1 + stretch), slowly sinking.
-  const toneFilter = ctx.createBiquadFilter()
-  toneFilter.type = 'lowpass'
-  toneFilter.Q.value = 0.7
-  const toneGain = ctx.createGain()
-  toneGain.gain.value = 0
+  // --- The stretched tone: partials at f0 * n^(1 + stretch), slowly sinking,
+  // sung by air with a faint pure fundamental under them.
+  const toneFilter = filter(ctx, 'lowpass', 140, 0.7)
+  const toneGain = gain(ctx)
   toneFilter.connect(toneGain).connect(duck)
   toneGain.connect(space)
-  const partials = [1, 2, 3, 4, 5].map((n) => {
-    const osc = oscillator(ctx, n === 1 ? 'sawtooth' : 'triangle', 41.2 * n)
-    const g = ctx.createGain()
-    g.gain.value = (n === 1 ? 0.5 : 0.7) / n
-    osc.connect(g).connect(toneFilter)
-    return { n, osc }
-  })
+  const PARTIALS = [1, 2, 3, 4, 5]
+  const partials = keep(resonance(ctx, PARTIALS.map((n) => 41.2 * n), { q: 50, tilt: -4, drift: 0.4 }))
+  partials.out.gain.value = 1.3
+  partials.out.connect(toneFilter)
+  const fundamental = keep(oscillator(ctx, 'sine', 41.2))
+  fundamental.connect(gain(ctx, 0.4)).connect(toneFilter)
   // A twin of the fundamental that drifts out of tune: slow beating that grows rough.
-  const twin = oscillator(ctx, 'sawtooth', 41.2)
-  const twinGain = ctx.createGain()
-  twinGain.gain.value = 0.4
-  twin.connect(twinGain).connect(toneFilter)
+  const twin = keep(oscillator(ctx, 'triangle', 41.2))
+  twin.connect(gain(ctx, 0.25)).connect(toneFilter)
 
-  // --- Endless rising glissando (Shepard-Risset): octave-spaced sines under a fixed bell.
-  const shepardGain = ctx.createGain()
-  shepardGain.gain.value = 0
+  // --- Endless rising glissando (Shepard-Risset): octave-spaced bands of
+  // howling wind under a fixed bell.
+  const shepardGain = gain(ctx)
   shepardGain.connect(duck)
   shepardGain.connect(space)
+  const howl = keep(noise(ctx, 'pink'))
   const shepard = Array.from({ length: SHEPARD }, () => {
-    const osc = oscillator(ctx, 'sine', 110)
-    const g = ctx.createGain()
-    g.gain.value = 0
-    osc.connect(g).connect(shepardGain)
-    return { osc, g, last: 0 }
+    const band = filter(ctx, 'bandpass', 110, 30)
+    const g = gain(ctx)
+    howl.connect(band).connect(gain(ctx, 8)).connect(g).connect(shepardGain)
+    const osc = keep(oscillator(ctx, 'sine', 110))
+    osc.connect(gain(ctx, 0.15)).connect(g)
+    keep(wander(ctx, band.detune, 15, 1.1))
+    return { band, osc, g, last: 0 }
   })
 
   // --- The pull itself: wind whose pitch and force follow the growing pull.
-  const wind = noise(ctx, 'pink')
-  const windFilter = ctx.createBiquadFilter()
-  windFilter.type = 'bandpass'
-  windFilter.Q.value = 1.6
-  const windGain = ctx.createGain()
-  windGain.gain.value = 0
-  wind.connect(windFilter).connect(windGain).connect(duck)
-  windGain.connect(space)
-  // Slow gusts, a few seconds apart.
-  const gust = oscillator(ctx, 'sine', 0.13)
-  const gustDepth = ctx.createGain()
-  gust.connect(gustDepth).connect(windGain.gain)
+  const gale = keep(wind(ctx, 180, { whistle: 0.9, gusts: 0.8 }))
+  gale.out.connect(duck)
+  gale.out.connect(space)
 
-  // --- Strain: a thin, rising whine while the next bond is being stretched.
-  const strain = oscillator(ctx, 'sawtooth', 200)
-  const strain2 = oscillator(ctx, 'sawtooth', 200, 9)
-  const strainFilter = ctx.createBiquadFilter()
-  strainFilter.type = 'bandpass'
-  strainFilter.Q.value = 9
-  const strainGain = ctx.createGain()
-  strainGain.gain.value = 0
-  strain.connect(strainFilter)
-  strain2.connect(strainFilter)
-  strainFilter.connect(strainGain).connect(send)
+  // --- Strain: a thin friction squeal, rising while the next bond is being stretched.
+  const strainFilter = filter(ctx, 'lowpass', 2000, 0.7)
+  const strainGain = gain(ctx)
+  const squeal = keep(resonance(ctx, [200, 200 * 1.01], { q: 120, tilt: 0, drift: 0.8, rate: 2 }))
+  squeal.out.gain.value = 2
+  squeal.out.connect(strainFilter).connect(strainGain).connect(send)
 
   // --- A star being emptied: deep roaring rumble.
-  const roar = noise(ctx, 'brown')
-  const roarFilter = ctx.createBiquadFilter()
-  roarFilter.type = 'lowpass'
-  roarFilter.frequency.value = 220
-  const roarGain = ctx.createGain()
-  roarGain.gain.value = 0
-  roar.connect(roarFilter).connect(roarGain).connect(duck)
-  roarGain.connect(space)
+  const roar = keep(rumble(ctx, 220))
+  roar.out.connect(duck)
+  roar.out.connect(space)
 
-  // --- The glowing sky: a high, airy hiss that brightens with its temperature.
-  const sky = noise(ctx, 'white')
-  const skyFilter = ctx.createBiquadFilter()
-  skyFilter.type = 'highpass'
-  const skyGain = ctx.createGain()
-  skyGain.gain.value = 0
-  sky.connect(skyFilter).connect(skyGain).connect(send)
+  // --- The glowing sky: a high, airy sizzle that brightens with its temperature.
+  const sky = keep(crackle(ctx, 6000))
+  sky.out.connect(send)
+  const skyHiss = keep(wind(ctx, 8000, { whistle: 0.2, gusts: 0.4 }))
+  skyHiss.out.connect(send)
 
-  const sources: (AudioScheduledSourceNode)[] = [...partials.map((x) => x.osc), twin, ...shepard.map((s) => s.osc), wind, gust, strain, strain2, roar, sky]
   let prev = 0
 
   return {
@@ -232,11 +186,12 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       // Stretched tone: sinks a quarter octave and its overtones spread apart.
       const f0 = 41.2 * 2 ** (-0.3 * d)
       const stretch = 0.1 * d ** 1.4
-      for (const { n, osc } of partials) glide(ctx, osc.frequency, f0 * n ** (1 + stretch), 0.3)
+      PARTIALS.forEach((n, i) => partials.pitch(i, f0 * n ** (1 + stretch), 0.3))
+      glide(ctx, fundamental.frequency, f0, 0.3)
       glide(ctx, twin.frequency, f0, 0.3)
       glide(ctx, twin.detune, 3 + 70 * d * d, 0.3)
       glide(ctx, toneFilter.frequency, 140 + 1400 * d * d, 0.4)
-      glide(ctx, toneGain.gain, db(-16 + 6 * d), 0.4)
+      glide(ctx, toneGain.gain, db(-19 + 6 * d), 0.4)
 
       // Shepard: accelerating climb, about 5.5 octaves over the film.
       const phase = 2.5 * p + 3 * p * p
@@ -244,11 +199,13 @@ export const sound: SoundtrackFactory = (ctx, out) => {
         const s = shepard[i]
         const x = (((i + phase) % SHEPARD) + SHEPARD) % SHEPARD
         const f = SHEPARD_BASE * 2 ** x
-        if (Math.abs(x - s.last) > 1) {
-          s.osc.frequency.cancelScheduledValues(ctx.currentTime)
-          s.osc.frequency.setValueAtTime(f, ctx.currentTime)
-        } else {
-          glide(ctx, s.osc.frequency, f, 0.1)
+        for (const param of [s.osc.frequency, s.band.frequency]) {
+          if (Math.abs(x - s.last) > 1) {
+            param.cancelScheduledValues(ctx.currentTime)
+            param.setValueAtTime(f, ctx.currentTime)
+          } else {
+            glide(ctx, param, f, 0.1)
+          }
         }
         s.last = x
         const bell = Math.exp(-0.5 * ((x - 3.6) / 1.1) ** 2)
@@ -257,29 +214,30 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, shepardGain.gain, db(-30 + 12 * d + climb), 0.4)
 
       // Wind: higher and stronger as the pull grows.
-      glide(ctx, windFilter.frequency, 180 * 2 ** (4 * d), 0.4)
-      const windLevel = db(-28 + 14 * d + climb)
-      glide(ctx, windGain.gain, windLevel, 0.4)
-      glide(ctx, gustDepth.gain, windLevel * 0.5, 0.4)
+      gale.pitch(180 * 2 ** (4 * d), 0.4)
+      glide(ctx, gale.out.gain, db(-31 + 14 * d + climb), 0.4)
 
       // Strain on whatever is next to break: rises over the last two decades of the pull ratio.
       const next = ladder.find((step) => step.gone > t) ?? ladder[ladder.length - 1]
       const rise = clamp((Math.log10(Math.max(pullRatio(t, next.omega), 1e-30)) + 2) / 2)
       const strainF = 160 * 2 ** (2.2 * rise + 2 * d)
-      glide(ctx, strain.frequency, strainF, 0.25)
-      glide(ctx, strain2.frequency, strainF, 0.25)
+      squeal.pitch(0, strainF, 0.25)
+      squeal.pitch(1, strainF * 1.01, 0.25)
       glide(ctx, strainFilter.frequency, strainF * (2 + 3 * rise), 0.25)
-      glide(ctx, strainGain.gain, db(-34 + 10 * d + climb) * rise ** 1.5, 0.25)
+      glide(ctx, strainGain.gain, db(-32 + 10 * d + climb) * rise ** 1.5, 0.25)
 
       // The star roars while its layers pour off (surface 0.565 to core 0.609).
       const roarLevel = smoothstep(0.55, 0.58, p) * (1 - smoothstep(0.61, 0.64, p))
-      glide(ctx, roarGain.gain, roarLevel * db(-6), 0.3)
-      glide(ctx, roarFilter.frequency, 140 + 400 * roarLevel, 0.3)
+      glide(ctx, roar.out.gain, roarLevel * db(-8), 0.3)
+      roar.tone(140 + 400 * roarLevel)
 
       // The sky sizzles once it glows.
       const glow = glowLevel(horizonTemperature(t)) / 0.3
-      glide(ctx, skyGain.gain, glow * db(-30), 0.4)
-      glide(ctx, skyFilter.frequency, 9000 - 6000 * glow, 0.4)
+      glide(ctx, sky.out.gain, glow * db(-26), 0.4)
+      glide(ctx, sky.tone, 9000 - 6000 * glow, 0.4)
+      glide(ctx, sky.density, 0.8 + 1.5 * glow, 0.4)
+      glide(ctx, skyHiss.out.gain, glow * db(-34), 0.4)
+      skyHiss.pitch(9000 - 5000 * glow, 0.4)
 
       // When the protons tear, everything drops out for a breath, then returns rising.
       const silence = smoothstep(P_PROTON, P_PROTON + 0.002, p) * (1 - smoothstep(P_PROTON + 0.008, P_PROTON + 0.02, p))
@@ -292,7 +250,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       prev = p
     },
     stop() {
-      for (const s of sources) s.stop()
+      for (const part of parts) part.stop()
     },
   }
 }

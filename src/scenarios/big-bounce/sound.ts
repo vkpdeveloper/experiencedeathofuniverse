@@ -1,14 +1,17 @@
-import { crossed, db, glide, impact, noise, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain, glide, noiseBuffer, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { crackle, impact, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { keyframes } from '../../engine/mapping'
 import { BOUNCE_END, BOUNCE_START } from './physics'
 
-// Collapse, then rebirth. The old universe is in A minor: a calm pad that sinks
-// as space starts to fall, then a roar that grows with the temperature. Near
-// the bounce the roar thins into glass and digital ticking, then everything
-// stops for a held breath. The new universe arrives as a blooming D major
-// chord, roars back as the new fire, hushes through the dark ages and lights up
-// with warm chimes as the first stars ignite.
+// Collapse, then rebirth. The old universe is in A minor: a calm chord of
+// resonating air that sinks as space starts to fall, then a surging roar and
+// crackling fire that grow with the temperature. Near the bounce the roar
+// thins into singing glass and a quickening crackle (the quantum foam), then
+// everything stops for a held breath. The new universe arrives as an
+// enormous, blooming D major chord, roars back as the new fire, hushes
+// through the dark ages and lights up with struck chimes as the first stars
+// ignite.
 //
 // Every continuous layer is a pure function of progress (keyframes below);
 // only the impacts and chimes are one-shots.
@@ -59,96 +62,99 @@ const hash = (n: number) => {
 const IGNITIONS = [0.787, 0.795, 0.801, 0.808, 0.812, 0.819, 0.824, 0.83, 0.836, 0.845, 0.853, 0.862, 0.875, 0.89]
 
 export const sound: SoundtrackFactory = (ctx, out) => {
-  const sources: AudioScheduledSourceNode[] = []
-  const keep = <T extends AudioScheduledSourceNode>(s: T) => {
-    sources.push(s)
-    return s
-  }
-  const gain = (value = 0) => {
-    const g = ctx.createGain()
-    g.gain.value = value
-    return g
-  }
-  const filter = (type: BiquadFilterType, frequency: number, q = 0.7) => {
-    const f = ctx.createBiquadFilter()
-    f.type = type
-    f.frequency.value = frequency
-    f.Q.value = q
-    return f
+  const parts: Stoppable[] = []
+  const keep = <T extends Stoppable>(part: T) => {
+    parts.push(part)
+    return part
   }
 
   // Bus: dry plus a large dark space. Both can be cut for the held breath.
-  const bus = gain(1)
+  const bus = gain(ctx, 1)
   const hall = reverb(ctx, 7, 2.6)
-  const send = gain(0.55)
-  const wet = gain(1)
+  const send = gain(ctx, 0.55)
+  const wet = gain(ctx, 1)
   bus.connect(out)
   bus.connect(send).connect(hall).connect(wet).connect(out)
 
-  // Pad: soft detuned triangles through a gentle lowpass.
-  const padGain = gain()
-  const padFilter = filter('lowpass', 900)
+  // Pad: air resonating at the old chord and its octaves, a faint pure core
+  // under it, through a gentle lowpass.
+  const padGain = gain(ctx)
+  const padFilter = filter(ctx, 'lowpass', 900)
   padFilter.connect(padGain).connect(bus)
-  const padOscs = PAD.flatMap((f) => [
-    keep(oscillator(ctx, 'triangle', f, -6)),
-    keep(oscillator(ctx, 'sine', f * 2, 5)),
-  ])
-  for (const o of padOscs) o.connect(padFilter)
+  const padAir = keep(resonance(ctx, [...PAD, ...PAD.map((f) => f * 2)], { q: 60, tilt: -2, rate: 0.15 }))
+  padAir.out.gain.value = 4
+  padAir.out.connect(padFilter)
+  const padCore = PAD.map((f) => {
+    const o = keep(oscillator(ctx, 'sine', f))
+    o.connect(gain(ctx, 0.4)).connect(padFilter)
+    return o
+  })
 
-  // Roar: brown plus pink noise, opened by temperature, thinned near the bounce.
-  const roarGain = gain()
-  const roarLow = filter('lowpass', 200, 0.9)
-  const roarHigh = filter('highpass', 20, 0.7)
-  keep(noise(ctx, 'brown')).connect(roarLow)
-  const pink = keep(noise(ctx, 'pink'))
-  const pinkGain = gain(0.6)
-  pink.connect(pinkGain).connect(roarLow)
-  roarLow.connect(roarHigh).connect(roarGain).connect(bus)
+  // Roar: a surging rumble and rushing fire, opened by temperature, thinned
+  // to a hiss near the bounce.
+  const roarGain = gain(ctx)
+  const roarHigh = filter(ctx, 'highpass', 20, 0.7)
+  roarHigh.connect(roarGain).connect(bus)
+  const roar = keep(rumble(ctx, 140))
+  roar.out.gain.value = 0.75
+  roar.out.connect(roarHigh)
+  const blaze = keep(wind(ctx, 400, { whistle: 0.3, gusts: 0.9 }))
+  blaze.out.gain.value = 0.5
+  blaze.out.connect(roarHigh)
+  const embers = keep(crackle(ctx, 2500))
+  embers.out.gain.value = 0.35
+  embers.out.connect(roarHigh)
 
   // Sub rumble under the roar.
-  const subGain = gain()
+  const subGain = gain(ctx)
   const sub = keep(oscillator(ctx, 'sine', 36))
   sub.connect(subGain).connect(bus)
 
-  // Glass: bell partials with a slow shimmer.
-  const glassGain = gain()
-  const shimmer = gain(1)
-  const shimmerLfo = keep(oscillator(ctx, 'sine', 0.7))
-  const shimmerDepth = gain(0.35)
-  shimmerLfo.connect(shimmerDepth).connect(shimmer.gain)
-  shimmer.connect(glassGain).connect(bus)
-  GLASS.forEach((f, i) => keep(oscillator(ctx, 'sine', f, i * 7 - 14)).connect(shimmer))
+  // Glass: air singing at bell partials, each shimmering on its own.
+  const glassGain = gain(ctx)
+  glassGain.connect(bus)
+  const glass = keep(resonance(ctx, GLASS, { q: 180, tilt: -1.5, drift: 1, rate: 0.7 }))
+  glass.out.gain.value = 3
+  glass.out.connect(glassGain)
 
-  // Digital ticks: a square tone hopping between random pitches, chopped by a square LFO.
-  const tickGain = gain()
-  const tickGate = gain(0.5)
-  const tickLfo = keep(oscillator(ctx, 'square', 3))
-  const tickDepth = gain(0.5)
-  tickLfo.connect(tickDepth).connect(tickGate.gain)
-  const tick = keep(oscillator(ctx, 'square', 1200))
-  const tickTone = filter('bandpass', 2500, 2)
-  tick.connect(tickTone).connect(tickGate).connect(tickGain).connect(bus)
+  // The quantum foam: a crackle that quickens toward the bounce, like a
+  // Geiger counter pressed against it.
+  const tickGain = gain(ctx)
+  tickGain.connect(bus)
+  const foam = keep(crackle(ctx, 3500))
+  foam.out.gain.value = 1.5
+  foam.out.connect(tickGain)
 
-  // The new universe's chord: detuned saws through a lowpass that blooms open.
-  const chordGain = gain()
-  const chordFilter = filter('lowpass', 300, 1.2)
+  // The new universe's chord: air resonating at every note over a pure core,
+  // through a lowpass that blooms open. Two slightly detuned choirs make it wide.
+  const chordGain = gain(ctx)
+  const chordFilter = filter(ctx, 'lowpass', 300, 1.2)
   chordFilter.connect(chordGain).connect(bus)
-  CHORD.forEach((f, i) => {
-    keep(oscillator(ctx, 'sawtooth', f, i % 2 ? 7 : -7)).connect(chordFilter)
+  for (const [cents, q] of [[-7, 45], [7, 80]] as const) {
+    const choir = keep(resonance(ctx, CHORD, { q, tilt: -1, rate: 0.2 }))
+    choir.out.gain.value = 1.7
+    choir.tune(cents, 0.01)
+    choir.out.connect(chordFilter)
+  }
+  CHORD.slice(0, 5).forEach((f, i) => {
+    keep(oscillator(ctx, 'sine', f, i % 2 ? 4 : -4)).connect(gain(ctx, 0.12)).connect(chordFilter)
   })
 
-  // Rising sweeps: inflation's whoosh, and the gas gathering in the dark ages.
-  const riseGain = gain()
-  const riseFilter = filter('bandpass', 400, 3)
-  keep(noise(ctx, 'pink')).connect(riseFilter)
+  // Rising sweeps: inflation's rushing whoosh, and the gas gathering in the dark ages.
+  const riseGain = gain(ctx)
+  riseGain.connect(bus)
+  const whoosh = keep(wind(ctx, 400, { whistle: 1, gusts: 0.5 }))
+  whoosh.out.gain.value = 1
+  whoosh.out.connect(riseGain)
   const gather = keep(oscillator(ctx, 'sine', 146.83))
-  const gatherGain = gain(0.4)
+  const gatherGain = gain(ctx, 0.4)
   gather.connect(gatherGain).connect(riseGain)
-  riseFilter.connect(riseGain).connect(bus)
+  keep(wander(ctx, gather.detune, 6, 0.3))
 
+  /** A struck chime: the tick of the strike, then two glass partials. */
   function chime(frequency: number, loudness: number) {
     const t = ctx.currentTime
-    const env = ctx.createGain()
+    const env = gain(ctx)
     env.gain.setValueAtTime(0, t)
     env.gain.linearRampToValueAtTime(loudness, t + 0.01)
     env.gain.exponentialRampToValueAtTime(1e-4, t + 4)
@@ -156,8 +162,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     for (const [ratio, amount] of [[1, 1], [2.76, 0.25]] as const) {
       const o = ctx.createOscillator()
       o.frequency.value = frequency * ratio
-      const g = ctx.createGain()
-      g.gain.value = amount
+      const g = gain(ctx, amount)
       o.connect(g).connect(env)
       o.start(t)
       o.stop(t + 4)
@@ -166,6 +171,14 @@ export const sound: SoundtrackFactory = (ctx, out) => {
         if (ratio === 1) env.disconnect()
       }
     }
+    const strike = ctx.createBufferSource()
+    strike.buffer = noiseBuffer(ctx, 'white')
+    const strikeEnv = gain(ctx)
+    strikeEnv.gain.setValueAtTime(0.4, t)
+    strikeEnv.gain.exponentialRampToValueAtTime(1e-4, t + 0.02)
+    strike.connect(filter(ctx, 'highpass', 5000)).connect(strikeEnv).connect(env)
+    strike.start(t, Math.random() * 5)
+    strike.stop(t + 0.03)
   }
 
   let prev = -1
@@ -178,26 +191,26 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, wet.gain, breath ? 0 : 1, breath ? 0.05 : 0.02)
 
       glide(ctx, padGain.gain, padLevel(p), fade)
-      for (const o of padOscs) glide(ctx, o.detune, padPitch(p) + (o.type === 'sine' ? 5 : -6), 0.3)
+      padAir.tune(padPitch(p), 0.3)
+      for (const o of padCore) glide(ctx, o.detune, padPitch(p), 0.3)
 
+      const tone = roarTone(p)
       glide(ctx, roarGain.gain, roarLevel(p), fade)
-      glide(ctx, roarLow.frequency, roarTone(p), 0.3)
+      roar.tone(tone, 0.3)
+      blaze.pitch(Math.max(300, tone * 0.8), 0.3)
+      glide(ctx, embers.density, 0.5 + tone / 2000, 0.3)
       glide(ctx, roarHigh.frequency, p > 0.34 && p < 0.585 ? roarThin(p) : 20, 0.3)
       glide(ctx, subGain.gain, subLevel(p), fade)
       glide(ctx, sub.frequency, subPitch(p), 0.3)
 
       glide(ctx, glassGain.gain, glassLevel(p), fade)
       glide(ctx, tickGain.gain, tickLevel(p), fade)
-      const rate = tickRate(p)
-      glide(ctx, tickLfo.frequency, rate, 0.1)
-      // A new pitch for every few ticks, from a fixed pseudo-random sequence.
-      const step = Math.floor(p * 900)
-      glide(ctx, tick.frequency, 600 + 2600 * hash(step), 0.012)
+      glide(ctx, foam.density, tickRate(p) / 6, 0.1)
 
       glide(ctx, chordGain.gain, chordLevel(p), p < 0.52 ? 1.2 : 0.4)
       glide(ctx, chordFilter.frequency, chordTone(p), p < 0.52 ? 1.5 : 0.4)
       glide(ctx, riseGain.gain, riseLevel(p), 0.2)
-      glide(ctx, riseFilter.frequency, riseTone(p), 0.15)
+      whoosh.pitch(riseTone(p), 0.15)
       glide(ctx, gather.frequency, gatherPitch(p), 0.3)
       glide(ctx, gatherGain.gain, p > 0.7 ? 0.4 : 0, 0.3)
 
@@ -215,7 +228,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       prev = p
     },
     stop() {
-      for (const s of sources) s.stop()
+      for (const part of parts) part.stop()
     },
   }
 }

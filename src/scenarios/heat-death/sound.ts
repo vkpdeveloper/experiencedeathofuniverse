@@ -1,4 +1,5 @@
-import { crossed, db, glide, impact, noise, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain, glide, noiseBuffer, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { flyby, impact, resonance, rumble, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { inverseKeyframes, keyframes, lerp, smoothstep } from '../../engine/mapping'
 import { sessionSeed } from '../../engine/route'
@@ -6,10 +7,13 @@ import { blackHoleEtas, localGroupFor } from './localGroup'
 import { centralBlackHole, CENTRAL_BH_MASS, clockPoints, etaAt, FLASH_PROGRESS } from './model'
 
 // A slow, mournful fade that follows the light on screen. A warm major chord
-// while the galaxies shine; its third sinks to minor as the stars die; cold
-// wind while the dead stars drift apart; a lonely tone for the black holes,
-// a glass note for each one that pops; silence, the final Hawking flash, and
-// the last light sliding down in pitch as it redshifts away. Then a cold hum.
+// of resonating air while the galaxies shine; its third sinks to minor as the
+// stars die. Andromeda sweeps through us as a vast, slow rush over a deep
+// churning rumble. Cold wind while the dead stars drift apart; a lonely tone
+// for the black holes, over the thermal hiss of their Hawking glow, which
+// rises in pitch as they heat up; a struck glass note for each one that pops;
+// silence, the final flash, and the last light sliding down in pitch as it
+// redshifts away. Then a cold, still hum.
 
 const F = FLASH_PROGRESS
 const level = (points: [number, number][]) => {
@@ -32,8 +36,8 @@ const humLevel = level([[F, -90], [F + 0.01, -38], [0.985, -38], [1, -44]])
 const progressAtEta = inverseKeyframes(clockPoints)
 
 export const sound: SoundtrackFactory = (ctx, out) => {
-  const sources: (OscillatorNode | AudioBufferSourceNode)[] = []
-  const keep = <T extends OscillatorNode | AudioBufferSourceNode>(s: T) => {
+  const sources: Stoppable[] = []
+  const keep = <T extends Stoppable>(s: T) => {
     sources.push(s)
     return s
   }
@@ -65,76 +69,58 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     return g
   }
 
-  // ---- the warm chord of a living galaxy (D major, its F# sinks to F)
-  const padFilter = ctx.createBiquadFilter()
-  padFilter.type = 'lowpass'
-  padFilter.Q.value = 0.7
+  // ---- the warm chord of a living galaxy (D major, its F# sinks to F),
+  // sung by air over a faint pure core, its brightness slowly breathing
+  const padFilter = filter(ctx, 'lowpass', 2600, 0.7)
   const pad = layer(padFilter, 0.8)
-  const chord = [73.42, 110, 146.83, 185, 220, 329.63].map((f, i) => {
-    const osc = keep(oscillator(ctx, i < 2 ? 'sawtooth' : 'triangle', f, (i % 2 ? 1 : -1) * 6))
-    const g = ctx.createGain()
-    g.gain.value = i < 2 ? 0.22 : 0.35
-    osc.connect(g).connect(padFilter)
-    return osc
+  const CHORD = [73.42, 110, 146.83, 185, 220, 329.63]
+  const THIRD = 3
+  const chord = keep(resonance(ctx, CHORD, { q: 55, tilt: -1.5, rate: 0.15 }))
+  chord.out.gain.value = 0.8
+  chord.out.connect(padFilter)
+  CHORD.slice(0, 3).forEach((f, i) => {
+    keep(oscillator(ctx, 'sine', f, (i % 2 ? 1 : -1) * 4)).connect(gain(ctx, 0.12)).connect(padFilter)
   })
-  const third = chord[3]
-  // Slow breathing of the filter so the chord never sits still.
-  const breath = keep(oscillator(ctx, 'sine', 0.07))
-  const breathDepth = ctx.createGain()
-  breathDepth.gain.value = 250
-  breath.connect(breathDepth).connect(padFilter.frequency)
+  const third = keep(oscillator(ctx, 'sine', CHORD[THIRD]))
+  third.connect(gain(ctx, 0.08)).connect(padFilter)
+  keep(wander(ctx, padFilter.frequency, 300, 0.12))
 
-  // ---- starlight: high, slowly beating sines
-  const shimmerTone = ctx.createGain()
-  const shimmer = layer(shimmerTone, 0.4)
-  for (const [f, rate] of [[1318.5, 0.11], [1760, 0.17], [2637, 0.23]]) {
-    const osc = keep(oscillator(ctx, 'sine', f, rate * 9))
-    const am = ctx.createGain()
-    am.gain.value = 0.5
-    const lfo = keep(oscillator(ctx, 'sine', rate))
-    const depth = ctx.createGain()
-    depth.gain.value = 0.5
-    lfo.connect(depth).connect(am.gain)
-    osc.connect(am).connect(shimmerTone)
-  }
+  // ---- starlight: high glass-like resonances, each twinkling on its own
+  const starlight = keep(resonance(ctx, [1318.5, 1760, 2637], { q: 140, tilt: -2, drift: 0.9, rate: 0.5 }))
+  starlight.out.gain.value = 1.6
+  const shimmer = layer(starlight.out, 0.4)
 
-  // ---- the collision: deep rumble of two galaxies churning
-  const rumbleFilter = ctx.createBiquadFilter()
-  rumbleFilter.type = 'lowpass'
-  rumbleFilter.frequency.value = 140
-  keep(noise(ctx, 'brown')).connect(rumbleFilter)
-  const rumble = layer(rumbleFilter, 1)
+  // ---- the collision: deep churning rumble of two galaxies merging
+  const churn = keep(rumble(ctx, 140))
+  churn.out.gain.value = 1
+  const rumbleLayer = layer(churn.out, 1)
 
-  // ---- the dead galaxy: cold wind and a thin beating drone
-  const windFilter = ctx.createBiquadFilter()
-  windFilter.type = 'bandpass'
-  windFilter.Q.value = 2.5
-  keep(noise(ctx, 'pink')).connect(windFilter)
-  const wind = layer(windFilter, 0.7)
-  const coldTone = ctx.createGain()
-  const cold = layer(coldTone, 0.6)
-  for (const f of [110, 110.35, 164.6]) {
-    const g = ctx.createGain()
-    g.gain.value = f > 150 ? 0.25 : 0.5
-    keep(oscillator(ctx, 'sine', f)).connect(g).connect(coldTone)
-  }
+  // ---- the dead galaxy: cold wind and a thin beating drone of air
+  const cold = keep(wind(ctx, 1300, { whistle: 0.7, gusts: 0.8 }))
+  cold.out.gain.value = 1
+  const windLayer = layer(cold.out, 0.7)
+  const drone = keep(resonance(ctx, [110, 110.35, 164.6], { q: 110, tilt: -3, drift: 0.3 }))
+  drone.out.gain.value = 1.4
+  const coldLayer = layer(drone.out, 0.6)
 
-  // ---- black holes: one lonely tone that rises as the last hole heats up
-  const lonelyTone = ctx.createGain()
+  // ---- black holes: one lonely tone that rises as the last hole heats up,
+  // over its thermal glow (Hawking radiation is heat: a hiss whose pitch
+  // follows the temperature)
+  const lonelyTone = gain(ctx, 1)
   const lonely = layer(lonelyTone, 0.8)
   const lonelyA = keep(oscillator(ctx, 'sine', 55))
-  const lonelyB = keep(oscillator(ctx, 'triangle', 82.5, 4))
-  const lonelyBGain = ctx.createGain()
-  lonelyBGain.gain.value = 0.35
   lonelyA.connect(lonelyTone)
-  lonelyB.connect(lonelyBGain).connect(lonelyTone)
+  const glow = keep(wind(ctx, 110, { whistle: 1.2, gusts: 0.3 }))
+  glow.out.gain.value = 0.9
+  glow.out.connect(lonelyTone)
 
   // ---- after the last flash: the light redshifting away, then a cold hum
   const redshiftTone = keep(oscillator(ctx, 'sine', 2000))
   const redshift = layer(redshiftTone, 0.5)
-  const humTone = ctx.createGain()
-  const hum = layer(humTone, 1)
-  for (const f of [41.2, 61.7]) keep(oscillator(ctx, 'sine', f)).connect(humTone)
+  const humAir = keep(resonance(ctx, [41.2, 61.7, 82.4], { q: 120, tilt: -4, drift: 0.2, rate: 0.08 }))
+  humAir.out.gain.value = 1.2
+  const hum = layer(humAir.out, 1)
+  keep(oscillator(ctx, 'sine', 41.2)).connect(gain(ctx, 0.3)).connect(humAir.out)
 
   // Each stellar black hole's final flash, at the progress where the scene shows it.
   const pops = blackHoleEtas(localGroupFor(sessionSeed)).map(progressAtEta)
@@ -142,19 +128,26 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   let lastPop = -Infinity
   let popIndex = 0
 
-  const ping = (frequency: number, gain: number) => {
+  const ping = (frequency: number, loudness: number) => {
     const t = ctx.currentTime
     const env = ctx.createGain()
     env.gain.setValueAtTime(0, t)
-    env.gain.linearRampToValueAtTime(gain, t + 0.005)
+    env.gain.linearRampToValueAtTime(loudness, t + 0.005)
     env.gain.exponentialRampToValueAtTime(1e-4, t + 3.5)
     send(env, 0.6)
+    // The tick of the strike, then glass partials.
+    const strike = ctx.createBufferSource()
+    strike.buffer = noiseBuffer(ctx, 'white')
+    const strikeEnv = gain(ctx)
+    strikeEnv.gain.setValueAtTime(0.6, t)
+    strikeEnv.gain.exponentialRampToValueAtTime(1e-4, t + 0.025)
+    strike.connect(filter(ctx, 'highpass', 4000)).connect(strikeEnv).connect(env)
+    strike.start(t, Math.random() * 5)
+    strike.stop(t + 0.03)
     for (const [ratio, amount] of [[1, 1], [2.76, 0.3], [5.4, 0.12]]) {
       const osc = ctx.createOscillator()
       osc.frequency.value = frequency * ratio
-      const g = ctx.createGain()
-      g.gain.value = amount
-      osc.connect(g).connect(env)
+      osc.connect(gain(ctx, amount)).connect(env)
       osc.start(t)
       osc.stop(t + 3.6)
       if (ratio === 1) osc.onended = () => env.disconnect()
@@ -169,12 +162,14 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, pad.gain, padLevel(p), 0.4)
       glide(ctx, padFilter.frequency, padCutoff(p), 0.4)
       // The chord's third falls a semitone as the stars die: major becomes minor.
-      glide(ctx, third.frequency, lerp(185, 174.61, smoothstep(0.34, 0.5, p)), 0.4)
+      const thirdHz = lerp(185, 174.61, smoothstep(0.34, 0.5, p))
+      glide(ctx, third.frequency, thirdHz, 0.4)
+      chord.pitch(THIRD, thirdHz, 0.4)
       glide(ctx, shimmer.gain, shimmerLevel(p), 0.4)
-      glide(ctx, rumble.gain, rumbleLevel(p), 0.4)
-      glide(ctx, wind.gain, windLevel(p), 0.4)
-      glide(ctx, windFilter.frequency, windFreq(p), 0.4)
-      glide(ctx, cold.gain, coldLevel(p), 0.4)
+      glide(ctx, rumbleLayer.gain, rumbleLevel(p), 0.4)
+      glide(ctx, windLayer.gain, windLevel(p), 0.4)
+      cold.pitch(windFreq(p), 0.4)
+      glide(ctx, coldLayer.gain, coldLevel(p), 0.4)
 
       // The central hole's Hawking temperature runs away at the very end
       // (T ~ 1/M); the tone climbs with it, then cuts to silence before the flash.
@@ -182,7 +177,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       const heat = Math.min((CENTRAL_BH_MASS / Math.max(mass, 1)) ** 0.5, 16)
       const drift = smoothstep(0.75, 0.92, p)
       glide(ctx, lonelyA.frequency, 55 * (1 + 0.5 * drift) * heat, 0.15)
-      glide(ctx, lonelyB.frequency, 82.5 * (1 + 0.5 * drift) * heat, 0.15)
+      glow.pitch(220 * (1 + 0.5 * drift) * heat, 0.15)
       glide(ctx, lonely.gain, p < F ? lonelyLevel(p) : 0, 0.08)
 
       // The final shell of light: its colour, and this tone, redshift together.
@@ -192,6 +187,10 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, hum.gain, p < F ? 0 : humLevel(p), 0.6)
 
       // One-shots, only while watching forward.
+      if (crossed(prev, p, 0.112)) {
+        // Andromeda sweeping through: a vast, slow rush across the whole sky.
+        flyby(ctx, bus, { gain: 0.35, seconds: 9, pitch: 260, speed: 0.12, q: 1.2 })
+      }
       if (crossed(prev, p, 0.139)) {
         // First pass of Andromeda through the Milky Way.
         impact(ctx, bus, { gain: 0.35, pitch: 32, decay: 7, noiseAmount: 0.6, brightness: 500 })

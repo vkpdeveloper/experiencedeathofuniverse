@@ -38,6 +38,8 @@ const result = await page.evaluate(async (scenarioId) => {
   const duration = scenario.durationSeconds
   const ctx = new OfflineAudioContext(2, Math.ceil(rate * duration), rate)
   const track = scenario.sound(ctx, createMasterChain(ctx))
+  // Recordings decode asynchronously; render only once they are in.
+  await track.ready
   const fps = 30
   const steps = Math.floor(duration * fps)
   for (let i = 1; i < steps; i++) {
@@ -68,7 +70,8 @@ const result = await page.evaluate(async (scenarioId) => {
       const s = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0
       wav.setInt16(44 + i * 4 + ch * 2, s * 32767, true)
       const a = Math.abs(s)
-      peak = Math.max(peak, a)
+      // Peak from the raw sample, so clipping shows up as above 0 dBFS.
+      if (Number.isFinite(v)) peak = Math.max(peak, Math.abs(v))
       const w = windows[Math.min(19, Math.floor((i / frames) * 20))]
       w.sum += s * s; w.n++; w.peak = Math.max(w.peak, a)
     }

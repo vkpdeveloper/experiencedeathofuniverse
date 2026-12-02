@@ -1,4 +1,5 @@
-import { crossed, db, glide, noise, noiseBuffer, oscillator, reverb } from '../../engine/audio/synth'
+import { crossed, db, filter, gain, glide, noiseBuffer, oscillator, reverb, type Stoppable, wander } from '../../engine/audio/synth'
+import { crackle, resonance, wind } from '../../engine/audio/textures'
 import type { SoundtrackFactory } from '../../engine/audio/types'
 import { smoothstep } from '../../engine/mapping'
 import { sessionSeed } from '../../engine/route'
@@ -18,13 +19,15 @@ import {
   yearsAt,
 } from './physics'
 
-// Intimate and quietly devastating. A warm chord for the living sky that dims
-// as the stars die; then each evaporating object hums its own small chord, as
-// if you could hear it glow, with a hiss that rises as it shrinks. Every end
-// is a small bright chime ringing out into nothing. The helmet's chord loses
-// one note at a time. Dark matter is one huge slow exhale, then silence.
+// Intimate and quietly devastating. A warm chord of resonating air for the
+// living sky that dims as the stars die, under the nebula's drifting wind;
+// then each evaporating object hums its own small chord, as if you could hear
+// it glow, with a thermal hiss and a fine crackle of escaping particles that
+// rise as it shrinks. Every end is a small bright chime ringing out into
+// nothing. The helmet's chord (a person humming, in pure tones) loses one
+// note at a time. Dark matter is one huge slow exhale of wind, then silence.
 
-type Source = OscillatorNode | AudioBufferSourceNode
+type Source = Stoppable
 type Partial = [frequency: number, weight: number]
 
 /** Window of progress [a, b) with soft edges (fade in over `fadeIn`, cut fast at b). */
@@ -36,6 +39,10 @@ export const sound: SoundtrackFactory = (ctx, out) => {
   const oneShots = new Set<Source>()
   const keep = <T extends Source>(s: T) => {
     sources.push(s)
+    return s
+  }
+  const oneShot = <T extends AudioScheduledSourceNode>(s: T) => {
+    oneShots.add(s)
     return s
   }
 
@@ -56,47 +63,47 @@ export const sound: SoundtrackFactory = (ctx, out) => {
     return level
   }
 
-  /** A small chord through a lowpass, with a slow tremolo so it breathes. */
-  function voice(partials: Partial[], type: OscillatorType, cutoff: number, send: number, breath = 0.13) {
+  /**
+   * A small chord through a lowpass, breathing irregularly. By default it is
+   * air resonating at the chord's notes over faint pure cores (`air` is the
+   * air's level); with `air: 0` it is pure tones only.
+   */
+  function voice(partials: Partial[], cutoff: number, send: number, breath = 0.13, { air = 1, q = 60, tilt = -2 } = {}) {
     const level = bus(send)
-    const tremolo = ctx.createGain()
-    tremolo.gain.value = 1
+    const tremolo = gain(ctx, 1)
     tremolo.connect(level)
-    const lfo = keep(oscillator(ctx, 'sine', breath))
-    const depth = ctx.createGain()
-    depth.gain.value = 0.18
-    lfo.connect(depth).connect(tremolo.gain)
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'lowpass'
-    filter.frequency.value = cutoff
-    filter.Q.value = 0.4
-    filter.connect(tremolo)
+    keep(wander(ctx, tremolo.gain, 0.18, breath * 2))
+    const lowpass = filter(ctx, 'lowpass', cutoff, 0.4)
+    lowpass.connect(tremolo)
+    const sung = air > 0 ? keep(resonance(ctx, partials.map(([f]) => f), { q, tilt, rate: breath * 1.5 })) : undefined
+    if (sung) {
+      sung.out.gain.value = air
+      sung.out.connect(lowpass)
+    }
+    const coreLevel = air > 0 ? 0.3 : 1
     const oscs = partials.map(([f, w], i) => {
-      const osc = keep(oscillator(ctx, type, f, (i % 2 ? 1 : -1) * 5))
-      const g = ctx.createGain()
-      g.gain.value = w
-      osc.connect(g).connect(filter)
-      return { osc, gain: g, f, w }
+      const osc = keep(oscillator(ctx, 'sine', f, (i % 2 ? 1 : -1) * 5))
+      const g = gain(ctx, w * coreLevel)
+      osc.connect(g).connect(lowpass)
+      return { osc, gain: g, f, w: w * coreLevel }
     })
-    return { level, filter, oscs }
+    return { level, lowpass, sung, oscs }
   }
 
   /** Sets a voice's loudness and pitch (a multiple of its base chord). */
-  function play(v: ReturnType<typeof voice>, gain: number, pitch = 1, cutoff?: number) {
-    glide(ctx, v.level.gain, gain, 0.12)
+  function play(v: ReturnType<typeof voice>, loudness: number, pitch = 1, cutoff?: number) {
+    glide(ctx, v.level.gain, loudness, 0.12)
     for (const o of v.oscs) glide(ctx, o.osc.frequency, o.f * pitch, 0.12)
-    if (cutoff !== undefined) glide(ctx, v.filter.frequency, cutoff, 0.2)
+    v.sung?.tune(1200 * Math.log2(pitch), 0.12)
+    if (cutoff !== undefined) glide(ctx, v.lowpass.frequency, cutoff, 0.2)
   }
 
   /** A small bright bell: a few partials that decay, the high ones first. */
-  function chime(base: number, ratios: number[], seconds: number, gain: number, send = 1.2) {
+  function chime(base: number, ratios: number[], seconds: number, loudness: number, send = 1.2) {
     const t = ctx.currentTime
-    const level = ctx.createGain()
-    level.gain.value = gain
+    const level = gain(ctx, loudness)
     level.connect(out)
-    const wet = ctx.createGain()
-    wet.gain.value = send
-    level.connect(wet).connect(room)
+    level.connect(gain(ctx, send)).connect(room)
     ratios.forEach((ratio, i) => {
       const osc = ctx.createOscillator()
       osc.frequency.value = base * ratio
@@ -107,27 +114,22 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       env.gain.linearRampToValueAtTime(amp, t + 0.004)
       env.gain.exponentialRampToValueAtTime(1e-4, t + decay)
       osc.connect(env).connect(level)
-      osc.start(t)
+      oneShot(osc).start(t)
       osc.stop(t + decay)
-      oneShots.add(osc)
       osc.onended = () => {
         oneShots.delete(osc)
         env.disconnect()
       }
     })
     // The burst itself: a brief breath of bright noise.
-    const puff = ctx.createBufferSource()
+    const puff = oneShot(ctx.createBufferSource())
     puff.buffer = noiseBuffer(ctx, 'white')
-    const hp = ctx.createBiquadFilter()
-    hp.type = 'highpass'
-    hp.frequency.value = 3500
-    const env = ctx.createGain()
+    const env = gain(ctx)
     env.gain.setValueAtTime(0.12, t)
     env.gain.exponentialRampToValueAtTime(1e-4, t + 0.5)
-    puff.connect(hp).connect(env).connect(level)
-    puff.start(t)
+    puff.connect(filter(ctx, 'highpass', 3500)).connect(env).connect(level)
+    puff.start(t, Math.random() * 5)
     puff.stop(t + 0.5)
-    oneShots.add(puff)
     puff.onended = () => {
       oneShots.delete(puff)
       level.disconnect()
@@ -144,45 +146,45 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       [440, 0.2],
       [659.25, 0.1],
     ],
-    'triangle',
     2600,
     0.8,
     0.07,
+    { air: 1.2, q: 55 },
   )
   const air = bus(0.9)
-  const airFilter = ctx.createBiquadFilter()
-  airFilter.type = 'bandpass'
-  airFilter.frequency.value = 2800
-  airFilter.Q.value = 0.7
-  keep(noise(ctx, 'pink')).connect(airFilter).connect(air)
+  const nebulaWind = keep(wind(ctx, 2800, { whistle: 0.4, gusts: 0.6 }))
+  nebulaWind.out.gain.value = 0.5
+  nebulaWind.out.connect(air)
 
   // --- Each evaporating object's glow, as a small chord.
-  const whiteDwarfVoice = voice([[110, 0.5], [164.81, 0.4], [220, 0.3], [277.18, 0.15]], 'triangle', 900, 0.7)
-  const blackHoleVoice = voice([[87.31, 0.55], [130.81, 0.4], [174.61, 0.3], [220, 0.12]], 'sine', 700, 0.6, 0.2)
-  const neutronStarVoice = voice([[98, 0.5], [146.83, 0.4], [196, 0.3], [246.94, 0.15]], 'sine', 800, 0.6, 0.17)
-  const moonVoice = voice([[130.81, 0.5], [196, 0.4], [329.63, 0.22]], 'triangle', 1100, 0.8, 0.09)
-  // A person: a plain major chord in pure sines, with a slow human vibrato.
-  const youVoice = voice([[220, 0.5], [277.18, 0.38], [329.63, 0.3], [440, 0.2]], 'sine', 2400, 1, 0.11)
+  const whiteDwarfVoice = voice([[110, 0.5], [164.81, 0.4], [220, 0.3], [277.18, 0.15]], 900, 0.7)
+  const blackHoleVoice = voice([[87.31, 0.55], [130.81, 0.4], [174.61, 0.3], [220, 0.12]], 700, 0.6, 0.2, { air: 1.8, q: 90, tilt: -3 })
+  const neutronStarVoice = voice([[98, 0.5], [146.83, 0.4], [196, 0.3], [246.94, 0.15]], 800, 0.6, 0.17, { air: 1.8, q: 120, tilt: -3 })
+  const moonVoice = voice([[130.81, 0.5], [196, 0.4], [329.63, 0.22]], 1100, 0.8, 0.09, { q: 50 })
+  // A person: a plain major chord in pure tones, with a slow human vibrato.
+  const youVoice = voice([[220, 0.5], [277.18, 0.38], [329.63, 0.3], [440, 0.2]], 2400, 1, 0.11, { air: 0 })
   const vibrato = keep(oscillator(ctx, 'sine', 4.6))
-  const vibratoDepth = ctx.createGain()
-  vibratoDepth.gain.value = 1.1
+  const vibratoDepth = gain(ctx, 1.1)
   vibrato.connect(vibratoDepth)
   for (const o of youVoice.oscs) vibratoDepth.connect(o.osc.frequency)
 
-  // --- Evaporation: a soft hiss that rises and brightens as an object shrinks.
+  // --- Evaporation: a thermal hiss and a fine crackle of escaping particles
+  // that rise and brighten as an object shrinks.
   const hiss = bus(0.5)
-  const hissFilter = ctx.createBiquadFilter()
-  hissFilter.type = 'bandpass'
-  hissFilter.Q.value = 0.9
-  keep(noise(ctx, 'pink')).connect(hissFilter).connect(hiss)
+  const thermal = keep(wind(ctx, 1400, { whistle: 0.2, gusts: 0.4 }))
+  thermal.out.gain.value = 1.2
+  thermal.out.connect(hiss)
+  const particles = keep(crackle(ctx, 4000))
+  const particleLevel = gain(ctx)
+  particles.out.gain.value = 1
+  particles.out.connect(particleLevel).connect(hiss)
 
-  // --- Dark matter: a vast low breath and a deep open fifth.
+  // --- Dark matter: a vast low breath of wind and a deep open fifth.
   const exhale = bus(0.7)
-  const exhaleFilter = ctx.createBiquadFilter()
-  exhaleFilter.type = 'lowpass'
-  exhaleFilter.Q.value = 0.3
-  keep(noise(ctx, 'brown')).connect(exhaleFilter).connect(exhale)
-  const deep = voice([[41.2, 0.6], [61.74, 0.45], [82.41, 0.3], [123.47, 0.12]], 'sine', 400, 0.6, 0.05)
+  const breathOut = keep(wind(ctx, 200, { whistle: 0.15, gusts: 0.8 }))
+  breathOut.out.gain.value = 2.5
+  breathOut.out.connect(exhale)
+  const deep = voice([[41.2, 0.6], [61.74, 0.45], [82.41, 0.3], [123.47, 0.12]], 400, 0.6, 0.05, { air: 2, q: 80, tilt: -3 })
 
   const { massLeft } = haloModel(sessionSeed)
   let prev = 0
@@ -197,7 +199,7 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       const nebula = nebulaAt(y).brightness
       play(sky, db(-13) * smoothstep(0, 0.006, p) * light ** 0.4, 1, 500 + 2600 * light ** 0.4)
       glide(ctx, air.gain, db(-30) * smoothstep(0, 0.006, p) * (0.25 + 0.75 * Math.sqrt(nebula)) * light, 0.2)
-      glide(ctx, airFilter.frequency, 1800 + 2400 * Math.sqrt(nebula), 0.3)
+      nebulaWind.pitch(1800 + 2400 * Math.sqrt(nebula), 0.3)
 
       // Black hole and neutron star heat up as they shrink: their chords rise.
       const fb = massFraction(blackHole, y)
@@ -239,13 +241,15 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       else if (p >= CH.glow && p < CH.blackHole) shrink = 0.1
       const watching = Math.max(bh, ns, wd, mo, you)
       glide(ctx, hiss.gain, (db(-36) + db(-24) * shrink) * watching, 0.15)
-      glide(ctx, hissFilter.frequency, 1400 + 5200 * shrink, 0.2)
+      thermal.pitch(1400 + 5200 * shrink, 0.2)
+      glide(ctx, particleLevel.gain, 0.6 * shrink, 0.2)
+      glide(ctx, particles.density, 0.3 + 2.5 * shrink, 0.2)
 
       // Dark matter: one long breath out, as the halo empties from the middle.
       const left = p >= CH.halo - 0.01 ? massLeft(logYearsAt(p)) : 0
       const breath = smoothstep(CH.halo - 0.005, CH.halo + 0.04, p) * (1 - smoothstep(CH.nothing - 0.012, CH.nothing - 0.002, p))
       glide(ctx, exhale.gain, db(-14) * breath * left ** 0.5, 0.25)
-      glide(ctx, exhaleFilter.frequency, 90 + 900 * left, 0.4)
+      breathOut.pitch(70 + 450 * left, 0.4)
       play(deep, db(-13) * breath * left ** 0.7, 1, 150 + 400 * left)
 
       // Each end: a small bright chime that rings out into nothing.
