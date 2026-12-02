@@ -67,8 +67,10 @@ function useControlsVisible() {
 
 function Clock({ clock }: { clock: Scenario['clock'] }) {
   const progress = useTimeline((s) => Math.round(s.progress * 2000) / 2000)
-  return <p className="px-3 text-sm tabular-nums text-white/70 text-shadow-md">{clock(progress)}</p>
+  return <p className={`${shadow} px-3 text-sm tabular-nums text-white/80`}>{clock(progress)}</p>
 }
+
+const shadow = 'text-shadow-[0_1px_2px_rgb(0_0_0/0.9),0_0_16px_rgb(0_0_0/0.75)]'
 
 /** One short fact, shown for a few seconds as each chapter begins. */
 function Fact({ chapters }: { chapters: Scenario['chapters'] }) {
@@ -76,7 +78,9 @@ function Fact({ chapters }: { chapters: Scenario['chapters'] }) {
   return (
     <p
       key={index}
-      className="fact-in pointer-events-none absolute inset-x-0 bottom-[22%] mx-auto max-w-md px-6 text-center text-xl leading-snug font-light text-balance text-white text-shadow-lg sm:bottom-[20%] sm:max-w-2xl sm:text-3xl"
+      // The soft dark glow behind the words keeps them readable over the
+      // brightest skies (Big Crunch, flashes) without drawing a box.
+      className={`${shadow} fact-in pointer-events-none absolute inset-x-0 bottom-[22%] isolate mx-auto max-w-md px-6 text-center text-xl leading-snug text-balance text-white before:absolute before:-inset-x-4 before:-inset-y-8 before:-z-10 before:bg-[radial-gradient(closest-side,rgb(0_0_0/0.5),transparent)] sm:bottom-[20%] sm:max-w-2xl sm:text-3xl sm:font-light`}
     >
       {chapters[index].fact}
     </p>
