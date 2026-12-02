@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://experiencedeathofuniverse.vercel.app/sitemap.xml
