@@ -3,6 +3,15 @@
   "plugins": ["react", "typescript", "oxc"],
   "rules": {
     "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    // react-three-fiber mutates three.js objects (uniforms, refs) inside useFrame by design.
+    "react/immutability": "off",
+    "react/refs": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/engine/**", "src/scenarios/**"],
+      "rules": { "react/only-export-components": "off" }
+    }
+  ]
 }

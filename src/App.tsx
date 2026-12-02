@@ -1,7 +1,13 @@
+import { Intro } from './intro/Intro'
+import { Menu } from './menu/Menu'
+import { Player } from './player/Player'
+import { useRoute } from './engine/route'
+import { findScenario } from './scenarios'
+
 export default function App() {
-  return (
-    <main className="grid min-h-dvh place-items-center bg-black text-neutral-300">
-      <h1 className="text-sm tracking-[0.3em] uppercase">The end of everything</h1>
-    </main>
-  )
+  const route = useRoute()
+  if (route.path === '') return <Intro />
+  const scenario = findScenario(route.path)
+  if (scenario) return <Player key={scenario.id} meta={scenario} route={route} />
+  return <Menu />
 }

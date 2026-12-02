@@ -1,1 +1,40 @@
 @import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Public Sans', ui-sans-serif, system-ui, sans-serif;
+}
+
+html,
+body {
+  background: #000;
+  color: #fff;
+  overscroll-behavior: none;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* One-shot entrances (no looping animations). */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.caption-in {
+  animation: rise-in 0.9s ease-out both;
+}
+
+.menu-in {
+  animation: rise-in 1.2s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caption-in,
+  .menu-in {
+    animation: none;
+  }
+}
