@@ -48,8 +48,37 @@ body {
   animation: rise-in 1.2s ease-out both;
 }
 
+/* An intro line landing: one quick step up into place. */
+@keyframes land {
+  from {
+    opacity: 0;
+    transform: translateY(0.35em);
+  }
+}
+
+.line-in {
+  animation: land 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* The black the intro ends in, lifting off the menu (one shot, then removed). */
+@keyframes lift {
+  to {
+    opacity: 0;
+  }
+}
+
+.veil {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: #000;
+  pointer-events: none;
+  animation: lift 1.6s ease-out 0.35s both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .menu-in {
+  .menu-in,
+  .line-in {
     animation: none;
   }
   .fact-in {

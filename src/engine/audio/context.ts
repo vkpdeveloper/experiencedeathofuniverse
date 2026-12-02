@@ -64,6 +64,9 @@ export function getAudio() {
   return audio
 }
 
+/** True once a tap, click or key press has let sound start. */
+export const audioRunning = () => audio?.ctx.state === 'running'
+
 function unlock() {
   // iOS: play through the silent switch, like a video would.
   const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession
