@@ -22,6 +22,9 @@ export function createStar(lut: Texture) {
       uOpacity: { value: 1 },
       uTime: { value: 0 },
       uBoil: { value: 0 },
+      uHeated: { value: 0 },
+      uSkyLogT: { value: 0 },
+      uSkyBrightness: { value: 0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vNormal;
@@ -43,6 +46,9 @@ export function createStar(lut: Texture) {
       uniform float uOpacity;
       uniform float uTime;
       uniform float uBoil;
+      uniform float uHeated;
+      uniform float uSkyLogT;
+      uniform float uSkyBrightness;
       varying vec3 vNormal;
       varying vec3 vSurface;
       varying vec3 vView;
@@ -60,6 +66,13 @@ export function createStar(lut: Texture) {
         float ripple = cells * mix(0.035, 0.12, uBoil);
         float temp = pow(limb, 0.25) * (1.0 + ripple);
         vec3 col = blackbody(uLogT + 0.4342945 * log(temp)) * uBrightness * limb * pow(1.0 + ripple, uSlope);
+        // Once the sky is hotter than the star, it cooks the star from outside:
+        // the outer layers glow at nearly the sky's temperature, so the dark
+        // disc gets a burning rim that boils into the sky.
+        float flare = 0.5 + 0.5 * snoise(p * 7.0 + vec3(uTime * 0.25, 0.0, 0.0));
+        float rim = pow(1.0 - mu, mix(3.0, 1.4, uHeated)) * (0.6 + 0.8 * flare);
+        vec3 outside = blackbody(uSkyLogT + 0.05) * uSkyBrightness * 1.6;
+        col = mix(col, outside, clamp(uHeated * rim, 0.0, 1.0));
         gl_FragColor = vec4(col * uOpacity, uOpacity);
       }
     `,

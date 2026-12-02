@@ -25,7 +25,9 @@ function RedrawOnScrub() {
 /**
  * The shared 3D canvas. Logarithmic depth lets one scene span atoms to
  * gigaparsecs. Orbit controls are the default controls: drag to look around,
- * scroll or pinch to zoom.
+ * scroll or pinch to zoom. While playing, the camera slowly drifts around its
+ * target so the view is never still; a scene can change or stop that with
+ * `useThree((s) => s.controls)` and `autoRotateSpeed` (e.g. 0 to freeze).
  */
 export function Stage({ children, interactive = true }: { children: ReactNode; interactive?: boolean }) {
   const playing = useTimeline((s) => s.playing)
@@ -41,7 +43,16 @@ export function Stage({ children, interactive = true }: { children: ReactNode; i
       <Clock />
       <RedrawOnScrub />
       {interactive && (
-        <OrbitControls makeDefault enableDamping dampingFactor={0.08} zoomSpeed={0.7} rotateSpeed={0.5} enablePan={false} />
+        <OrbitControls
+          makeDefault
+          enableDamping
+          dampingFactor={0.08}
+          zoomSpeed={0.7}
+          rotateSpeed={0.5}
+          enablePan={false}
+          autoRotate
+          autoRotateSpeed={0.25}
+        />
       )}
       {children}
     </Canvas>

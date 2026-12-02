@@ -1,52 +1,80 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import { CinematicEffects } from '../../engine/CinematicEffects'
 import { formatLog10Years, formatSeconds, formatYears } from '../../engine/physics/format'
 import { sessionSeed } from '../../engine/route'
 import { getProgress } from '../../engine/timeline'
-import type { Readout, Scenario } from '../../engine/types'
+import type { Scenario } from '../../engine/types'
 import { createDeepFieldMaterial, DeepField } from '../../engine/universe/DeepField'
 import { useShots, type Shot } from '../../engine/useShots'
 import { BlackHoles } from './BlackHoles'
-import { galaxies, heroDir, largestLogMass, lastSpotDir } from './catalog'
-import { frame, rescaleLogK, updateFrame } from './director'
+import { galaxies, heroDir, lastSpotDir, ringFamilies, skySpots } from './catalog'
+import { frame, updateFrame } from './director'
 import { HomeGalaxy } from './HomeGalaxy'
-import {
-  AGE_NOW_YEARS,
-  formatLogGyr,
-  formatLogKelvin,
-  formatScale,
-  lnAAtLogAge,
-  log10EtaLeft,
-  log10Temperature,
-  logAgeAt,
-  logEvaporationYears,
-  newAeonEta,
-  newAeonLnA,
-  newLogSecondsAt,
-  P_CROSS,
-  P_NO_CLOCK,
-} from './physics'
+import { AGE_NOW_YEARS, logAgeAt, newLogSecondsAt, P_CROSS, P_NO_CLOCK } from './physics'
 import { Ripples } from './Ripples'
 import { Sky } from './Sky'
+import { sound } from './sound'
 
 // Penrose's Conformal Cyclic Cosmology. Research: docs/universe-deaths/07-conformal-cyclic-cosmology.md
 
 const GALAXY_VIEW = { minDistance: 0.004, maxDistance: 600 }
 const MAP_VIEW = { minDistance: 2, maxDistance: 1500 }
+const SKY_VIEW = { minDistance: 0.05, maxDistance: 4 }
+/** Camera at the centre, looking out along `dir`. */
+const lookAt = (at: number, [x, y, z]: readonly number[]): Shot => ({
+  at,
+  target: [0, 0, 0],
+  position: [-x * 0.6, -y * 0.6, -z * 0.6],
+  ...SKY_VIEW,
+})
 const [hx, hy, hz] = heroDir
-const [lx, ly, lz] = lastSpotDir
+const heroDistance = ringFamilies[0]?.distance ?? 0
+const hero: [number, number, number] = [hx * heroDistance, hy * heroDistance, hz * heroDistance]
+const nearHero = ([x, y, z]: readonly number[]): [number, number, number] => [hero[0] + x, hero[1] + y, hero[2] + z]
+const tour = [...ringFamilies.slice(1, 3).map((f) => f.dir), ...skySpots.slice(1, 3).map((s) => s.dir)]
 const SHOTS: Shot[] = [
-  { at: 0, target: [0, 0, 0], position: [0.019, 0.011, 0.026], ...GALAXY_VIEW },
-  { at: 0.05, target: [0, 0, 0], position: [-0.026, 0.017, 0.025], ...GALAXY_VIEW },
-  { at: 0.215, target: [0, 0, 0], position: [0.034, 0.024, 0.044], ...GALAXY_VIEW },
-  { at: 0.285, target: [0, 0, 0], position: [230, 140, 330], ...MAP_VIEW },
-  { at: 0.43, target: [0, 0, 0], position: [-270, 90, 280], ...MAP_VIEW },
-  // From the centre, looking out at the family of shells that will become rings.
-  { at: 0.588, target: [0, 0, 0], position: [-hx * 0.6, -hy * 0.6, -hz * 0.6], minDistance: 0.05, maxDistance: 4 },
+  // Open close on the living disc, then pull back to show the deep field.
+  { at: 0, target: [0, 0, 0], position: [0.006, 0.0075, 0.0105], ...GALAXY_VIEW },
+  { at: 0.035, target: [0, 0, 0], position: [0.011, 0.008, 0.016], ...GALAXY_VIEW },
+  { at: 0.11, target: [0, 0, 0], position: [-0.013, 0.009, 0.013], ...GALAXY_VIEW },
+  // Inside the dissolving galaxy as its dead stars stream outward.
+  { at: 0.215, target: [0, 0, 0], position: [0.022, 0.015, 0.028], ...GALAXY_VIEW },
+  { at: 0.245, target: [0, 0, 0], position: [-0.045, 0.03, 0.06], ...GALAXY_VIEW },
+  // Pull straight out from the last embers onto the black-hole map, then frame
+  // the cluster whose shells become the hero rings.
+  { at: 0.272, target: [0, 0, 0], position: [230, 140, 330], ...MAP_VIEW },
+  { at: 0.31, target: hero, position: nearHero([125, 75, 175]), ...MAP_VIEW },
+  { at: 0.375, target: hero, position: nearHero([-115, 65, 170]), ...MAP_VIEW },
+  { at: 0.44, target: hero, position: nearHero([-180, -35, 100]), ...MAP_VIEW },
+  // Behind us, looking through the centre toward the shells that become rings.
+  { at: 0.495, target: [0, 0, 0], position: [-hx * 260, -hy * 260, -hz * 260], ...MAP_VIEW },
+  lookAt(0.545, heroDir),
+  // The next sky: drift between ring families and Hawking points.
+  ...tour.slice(0, 3).map((dir, i) => lookAt(0.79 + i * 0.04, dir)),
   // Turn to the warm spot left by the very last black hole.
-  { at: 0.91, target: [0, 0, 0], position: [-lx * 0.6, -ly * 0.6, -lz * 0.6], minDistance: 0.05, maxDistance: 4 },
+  lookAt(0.905, lastSpotDir),
 ]
+
+/**
+ * The engine's slow camera drift. From the centre it would swing the framed
+ * rings off screen, so it is stopped there except for a gentle drift while
+ * touring the next sky.
+ */
+const driftSpeed = (p: number) => (p < 0.545 ? 0.25 : p > 0.79 && p < 0.9 ? 0.07 : 0)
+function Drift() {
+  const controls = useThree((s) => s.controls)
+  useFrame(() => {
+    if (controls && 'autoRotateSpeed' in controls) controls.autoRotateSpeed = driftSpeed(getProgress())
+  })
+  useEffect(
+    () => () => {
+      if (controls && 'autoRotateSpeed' in controls) controls.autoRotateSpeed = 0.25
+    },
+    [controls],
+  )
+  return null
+}
 
 function Director() {
   useFrame(() => updateFrame(getProgress()), -50)
@@ -82,6 +110,7 @@ function Scene() {
   return (
     <>
       <Director />
+      <Drift />
       <Sky />
       <Distant />
       <Ripples />
@@ -92,106 +121,38 @@ function Scene() {
   )
 }
 
-function formatSuns(log10Mass: number) {
-  const m = 10 ** log10Mass
-  if (m >= 1e9) return `${Number((m / 1e9).toPrecision(3))} billion suns`
-  if (m >= 1e6) return `${Number((m / 1e6).toPrecision(3))} million suns`
-  return `${Number(m.toPrecision(3))} suns`
-}
-
-const largestTau = logEvaporationYears(largestLogMass)
-
-function readouts(p: number): Readout[] {
-  if (p >= P_CROSS) {
-    const logS = newLogSecondsAt(p)
-    const lnA = newAeonLnA(logS)
-    return [
-      { label: 'Since the new Big Bang', value: formatSeconds(10 ** logS) },
-      { label: 'Size of space', value: formatScale(lnA) },
-      { label: 'Background glow', value: formatLogKelvin(log10Temperature(lnA)) },
-      { label: 'Conformal time', value: formatYears(newAeonEta(lnA) * 1e9) },
-    ]
-  }
+function clock(p: number) {
+  if (p >= P_CROSS) return `${formatSeconds(10 ** newLogSecondsAt(p))} after the next Big Bang`
+  if (p >= P_NO_CLOCK) return 'No clock left'
   const logAge = logAgeAt(p)
-  const lnA = lnAAtLogAge(logAge)
   const fromNow = 10 ** logAge - AGE_NOW_YEARS
-  const clockLeft = p < P_NO_CLOCK
-  // Mass loss of an evaporating hole: M = M0 (1 - t / tau)^(1/3).
-  const left = 1 - 10 ** (logAge - largestTau)
-  return [
-    {
-      label: 'Time from now',
-      value: !clockLeft ? 'No clock left' : logAge < 15 ? (fromNow < 1e6 ? 'Today' : formatYears(fromNow)) : formatLog10Years(logAge),
-    },
-    { label: 'Size of space', value: clockLeft ? formatScale(lnA) : 'No ruler left' },
-    {
-      label: 'Background glow',
-      value: p < 0.575 ? formatLogKelvin(log10Temperature(lnA)) : `${formatLogKelvin(rescaleLogK(p))}, new ruler`,
-    },
-    { label: 'Conformal time left', value: formatLogGyr(log10EtaLeft(lnA)) },
-    {
-      label: 'Largest black hole',
-      value: left > 0 ? formatSuns(largestLogMass + Math.log10(left) / 3) : 'None left',
-    },
-  ]
+  if (fromNow < 5e7) return 'Today'
+  return `${logAge < 15 ? formatYears(fromNow) : formatLog10Years(logAge)} from now`
 }
 
 const scenario: Scenario = {
   durationSeconds: 110,
   chapters: [
-    {
-      at: 0,
-      title: 'Today',
-      caption: 'A random patch of our universe, 13.8 billion years after the Big Bang. Galaxies like ours hang on a web of filaments.',
-    },
-    {
-      at: 0.05,
-      title: 'The long fade',
-      caption: 'Space stretches ever faster, so distant galaxies redden and slip out of reach for good. Within 100 trillion years our last stars burn out.',
-    },
-    {
-      at: 0.215,
-      title: 'Galaxies come apart',
-      caption: 'Over a billion billion years, dead stars are flung into space or swallowed by the central black hole.',
-    },
-    {
-      at: 0.28,
-      title: 'Black holes everywhere',
-      caption: 'Every galaxy is now a lone black hole. This map divides out the stretching of space, as Penrose draws it; the faint bubbles are ripples from colliding black holes.',
-    },
-    {
-      at: 0.335,
-      title: 'The last light',
-      caption: 'Black holes slowly leak heat (Hawking radiation) and end in a final burst; the largest take 10¹⁰⁰ years. Each burst leaves a point of light behind.',
-    },
-    {
-      at: 0.49,
-      title: 'Only light',
-      caption: 'If even electrons lose their mass (new physics, never observed), only light is left. Light keeps no time and has no size, so a second and a trillion years look the same.',
-    },
-    {
-      at: 0.575,
-      title: 'Size forgets itself',
-      caption: 'With nothing left to measure it, an endless, cold, empty universe has the same shape as a tiny, hot, dense one. Penrose says they are the same thing.',
-    },
-    {
-      at: P_CROSS,
-      title: 'A new Big Bang',
-      caption: 'Measured with new rulers, the faint glow is a blinding fireball: the birth of the next universe. Ripples from our black holes pass straight through.',
-    },
-    {
-      at: 0.775,
-      title: 'The next sky',
-      caption: '380,000 years in, the new universe cools to an orange glow and turns clear. Our black holes are written on it as warm spots and faint rings.',
-    },
-    {
-      at: 0.91,
-      title: 'Our own sky?',
-      caption: 'Penrose and colleagues report such spots and rings in our own early-universe glow. Independent teams find only ordinary random patterns, so the claim is disputed.',
-    },
+    { at: 0, title: 'Today', fact: "Our Big Bang may be another universe's end." },
+    // Comoving event horizon 16.6 Gly vs 46.2 Gly to the edge of what we see:
+    // (16.6 / 46.2)^3 = 5% of the galaxies we see can still be reached.
+    { at: 0.05, title: 'The long fade', fact: '95% of galaxies we see are out of reach.' },
+    { at: 0.215, title: 'Galaxies come apart', fact: 'The last stars die in 100 trillion years.' },
+    // Hawking temperature T ~ 1/M: a shrinking black hole heats up.
+    { at: 0.3, title: 'Black holes everywhere', fact: 'Dying black holes get hotter, not colder.' },
+    { at: 0.44, title: 'The last black hole', fact: 'The last black hole lasts 10¹⁰⁰ years.' },
+    { at: 0.5, title: 'Only light', fact: 'Light has no clock. Time stops meaning anything.' },
+    // Massless particles only see the conformal (angle-preserving) geometry.
+    { at: 0.575, title: 'Size forgets itself', fact: 'To light, infinitely big equals infinitely small.' },
+    { at: P_CROSS, title: 'A new Big Bang', fact: 'Our endless future becomes a new Big Bang.' },
+    { at: 0.775, title: 'The next sky', fact: 'Our dead black holes leave spots in it.' },
+    // An et al. 2020 and Gurzadyan & Penrose 2013 versus e.g. Jow & Scott 2020.
+    { at: 0.91, title: 'Our own sky?', fact: "Penrose claims our sky has them. It's disputed." },
   ],
-  readouts,
+  clock,
+  sound,
   Scene,
+  preview: { from: 0.615, to: 0.67 },
 }
 
 export default scenario

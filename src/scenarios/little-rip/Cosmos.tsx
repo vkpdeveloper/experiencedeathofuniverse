@@ -53,12 +53,25 @@ function makeHomeGalaxy(seed: number) {
     const lum = Math.max(cloud.colors[i * 3], cloud.colors[i * 3 + 1], cloud.colors[i * 3 + 2])
     const keep = cloud.kinds[i] === 0 ? 0.95 : 0.2
     const [r, g, b] = blackbodyRgb(rng.range(2900, 3500))
-    aged.set([r * lum * keep, g * lum * keep, b * lum * keep], i * 3)
+    aged.set([r * lum * keep * 1.4, g * lum * keep * 1.4, b * lum * keep * 1.4], i * 3)
   }
   return { cloud: { ...cloud, omegas }, aged }
 }
 
-function makeCluster(seed: number, count = 240) {
+// Cluster galaxies orbit the centre until they let go. Isothermal: v = 1000 km/s
+// at every radius, so the angular rate falls as 1/r. Shown about 10^10 times
+// slower than the film's clock (a real orbit takes ~3 Gyr at 0.5 Mpc).
+const ORBIT_GLSL = /* glsl */ `
+  attribute vec3 aAxis;
+  attribute float aSpin;
+  vec3 orbit(vec3 p) {
+    float a = aSpin * min(uProgress, aRelease);
+    return p * cos(a) + cross(aAxis, p) * sin(a);
+  }
+`
+const SPIN_PER_MPC = 5
+
+function makeCluster(seed: number, count = 360) {
   const rng = createRng(deriveSeed(seed, 'home-cluster'))
   const offsets = new Float32Array(count * 3)
   const sizes = new Float32Array(count)
@@ -67,6 +80,8 @@ function makeCluster(seed: number, count = 240) {
   const tilts = new Float32Array(count)
   const brightness = new Float32Array(count)
   const omegas = new Float64Array(count)
+  const axes = new Float32Array(count * 3)
+  const spins = new Float32Array(count)
   const ellipticals = ATLAS_KINDS.flatMap((k, i) => (k === 'elliptical' ? [i] : []))
   for (let i = 0; i < count; i++) {
     // Isothermal cluster: density ~ r^-2, so radius is uniform in [0.15, 2.2] Mpc.
@@ -74,6 +89,18 @@ function makeCluster(seed: number, count = 240) {
     const [dx, dy, dz] = rng.direction()
     offsets.set([dx * rMpc * UNIT_PER_MPC, dy * rMpc * UNIT_PER_MPC * 0.75, dz * rMpc * UNIT_PER_MPC], i * 3)
     omegas[i] = clusterOmega(rMpc)
+    // Orbit axis: any direction perpendicular to the galaxy's position.
+    const [ax, ay, az] = rng.direction()
+    const ox = dx, oy = dy * 0.75, oz = dz
+    let kx = ay * oz - az * oy
+    let ky = az * ox - ax * oz
+    let kz = ax * oy - ay * ox
+    const kl = Math.hypot(kx, ky, kz) || 1
+    kx /= kl
+    ky /= kl
+    kz /= kl
+    axes.set([kx, ky, kz], i * 3)
+    spins[i] = SPIN_PER_MPC / rMpc
     // Ellipticals crowd the core (morphology-density relation).
     cells[i] = rng.next() < 0.75 - rMpc * 0.25 ? rng.pick(ellipticals) : rng.int(0, ATLAS_GRID * ATLAS_GRID)
     sizes[i] = 4.6 * Math.exp(rng.normal() * 0.4)
@@ -81,7 +108,7 @@ function makeCluster(seed: number, count = 240) {
     tilts[i] = rng.range(0.2, 1)
     brightness[i] = 0.9 * Math.exp(rng.normal() * 0.45)
   }
-  return { offsets, sizes, rotations, cells, tilts, brightness, omegas, count }
+  return { offsets, sizes, rotations, cells, tilts, brightness, omegas, axes, spins, count }
 }
 
 function createClusterMaterial(seed: number) {
@@ -92,9 +119,11 @@ function createClusterMaterial(seed: number) {
       uOpacity: { value: 1 },
       uTint: { value: new Color(1, 1, 1) },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       ${ESCAPE_GLSL}
+      ${ORBIT_GLSL}
       attribute vec3 offset;
       attribute float gSize;
       attribute float rotation;
@@ -102,12 +131,13 @@ function createClusterMaterial(seed: number) {
       attribute float tilt;
       attribute float brightness;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying float vLight;
       void main() {
-        vec4 mv = modelViewMatrix * vec4(offset * headFactor(), 1.0);
+        vec4 mv = modelViewMatrix * vec4(orbit(offset) * headFactor(), 1.0);
         float px = gSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
-        float minPx = 1.6;
+        float minPx = 1.6 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vec2 corner = position.xy;
@@ -121,7 +151,7 @@ function createClusterMaterial(seed: number) {
         float gy = floor(cell / ${ATLAS_GRID}.0);
         vUv = (vec2(gx, ${ATLAS_GRID - 1}.0 - gy) + uv) / ${ATLAS_GRID}.0;
         // Escaping galaxies recede and redden out of sight.
-        vLight = brightness * pow(flux, 0.4) * exp(-0.3 * escapedFolds());
+        vLight = brightness * pow(flux, 0.4) * exp(-0.16 * escapedFolds());
       }
     `,
     fragmentShader: /* glsl */ `
@@ -141,11 +171,47 @@ function createClusterMaterial(seed: number) {
   })
 }
 
+// The smooth glow of the disk's billions of unresolved stars, lying in its plane.
+function createDiskGlowMaterial() {
+  return new ShaderMaterial({
+    uniforms: { uColor: { value: new Color() }, uOpacity: { value: 1 } },
+    vertexShader: /* glsl */ `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec2 vPos;
+      void main() {
+        vPos = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        #include <logdepthbuf_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      #include <logdepthbuf_pars_fragment>
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vPos;
+      void main() {
+        #include <logdepthbuf_fragment>
+        float r = length(vPos);
+        // Exponential disk (scale length 0.33, as the stars) plus a compact bulge.
+        float light = 0.22 * exp(-r / 0.33) + 0.5 * exp(-r * r / 0.012);
+        gl_FragColor = vec4(uColor * light * uOpacity * smoothstep(2.4, 1.6, r), 1.0);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  })
+}
+
 const AGED_TINT = new Color(1, 0.6, 0.38)
+const DISK_YOUNG = new Color(...blackbodyRgb(5200))
+const DISK_OLD = new Color(...blackbodyRgb(3100))
 const WHITE = new Color(1, 1, 1)
 
 export function Cosmos() {
   const group = useRef<Group>(null)
+  const spin = useRef<Group>(null)
 
   const web = useMemo(() => makeCosmicWeb(sessionSeed), [])
   const deepField = useMemo(() => {
@@ -173,6 +239,8 @@ export function Cosmos() {
     g.setAttribute('aLogW2', new InstancedBufferAttribute(rel.logW2, 1))
     g.setAttribute('aRelease', new InstancedBufferAttribute(rel.release, 1))
     g.setAttribute('aKRelease', new InstancedBufferAttribute(rel.kRelease, 1))
+    g.setAttribute('aAxis', new InstancedBufferAttribute(cluster.axes, 3))
+    g.setAttribute('aSpin', new InstancedBufferAttribute(cluster.spins, 1))
     g.instanceCount = cluster.count
     return g
   }, [cluster])
@@ -185,15 +253,13 @@ export function Cosmos() {
       const k = cluster.brightness[i]
       colors.set([r * k, g * k, b * k], i * 3)
     }
-    const { points, lines } = buildEscapeGeometries({
-      positions: cluster.offsets,
-      colors,
-      sizes: cluster.sizes,
-      omegas: cluster.omegas,
-      count: cluster.count,
-    })
+    const { points, lines } = buildEscapeGeometries(
+      { positions: cluster.offsets, colors, sizes: cluster.sizes, omegas: cluster.omegas, count: cluster.count },
+      { aAxis: { array: cluster.axes, size: 3 }, aSpin: { array: cluster.spins, size: 1 } },
+    )
     points.dispose()
-    return { geometry: lines, material: createEscapeTrailsMaterial({ fade: 0.3, trailBrightness: 0.5 }) }
+    const material = createEscapeTrailsMaterial({ fade: 0.3, trailBrightness: 0.9, attributes: ORBIT_GLSL, positionChunk: 'base = orbit(base);' })
+    return { geometry: lines, material }
   }, [cluster])
 
   const galaxy = useMemo(() => {
@@ -201,15 +267,19 @@ export function Cosmos() {
     return buildEscapeGeometries(cloud, { color2: { array: aged, size: 3 } })
   }, [])
   const galaxyMaterials = useMemo(() => {
-    const options = { colorAttributes: 'attribute vec3 color2;', colorChunk: 'col = mix(color, color2, uMix);' }
+    const options = { attributes: 'attribute vec3 color2;', colorChunk: 'col = mix(color, color2, uMix);' }
     return {
       points: createEscapePointsMaterial({ ...options, fade: 0.55 }),
       trails: createEscapeTrailsMaterial({ ...options, fade: 0.8, trailBrightness: 0.1 }),
     }
   }, [])
 
+  const diskGlow = useMemo(() => ({ geometry: new PlaneGeometry(5, 5), material: createDiskGlowMaterial() }), [])
+
   useEffect(
     () => () => {
+      diskGlow.geometry.dispose()
+      diskGlow.material.dispose()
       deepField.uniforms.uAtlas.value.dispose()
       deepField.dispose()
       clusterGeometry.dispose()
@@ -222,7 +292,7 @@ export function Cosmos() {
       galaxyMaterials.points.dispose()
       galaxyMaterials.trails.dispose()
     },
-    [deepField, clusterGeometry, clusterMaterial, clusterTrails, galaxy, galaxyMaterials],
+    [diskGlow, deepField, clusterGeometry, clusterMaterial, clusterTrails, galaxy, galaxyMaterials],
   )
 
   useFrame((state) => {
@@ -234,6 +304,9 @@ export function Cosmos() {
     if (!g.visible) return
     const t = timeAt(p)
     const age = ageAt(t)
+    // The disk turns once per ~230 million years; shown as a slow rigid turn
+    // (billions of times slower than the film's clock) so it reads as alive.
+    if (spin.current) spin.current.rotation.y = -p * 6
 
     // Distant clusters are not bound to us: they ride the expansion away and redshift out of view.
     const lnA = lnScale(t)
@@ -243,6 +316,7 @@ export function Cosmos() {
     deepField.uniforms.uOpacity.value = Math.exp(-0.55 * lnA) * fadeOut
 
     clusterMaterial.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
+    clusterMaterial.uniforms.uPixelRatio.value = state.viewport.dpr
     updateEscape(p, clusterMaterial, clusterTrails.material, galaxyMaterials.points, galaxyMaterials.trails)
     clusterTrails.material.uniforms.uOpacity.value = fadeOut
     ;(clusterMaterial.uniforms.uTint.value as Color).copy(WHITE).lerp(AGED_TINT, age).multiplyScalar(1 - 0.4 * age)
@@ -252,7 +326,12 @@ export function Cosmos() {
       m.uniforms.uMix.value = age
       m.uniforms.uOpacity.value = fadeOut
     }
+    // The glow goes as the outer stars let go (from 30 kpc at p ~ 0.273).
+    const unravel = 1 - smoothstep(0.272, 0.33, p)
+    ;(diskGlow.material.uniforms.uColor.value as Color).copy(DISK_YOUNG).lerp(DISK_OLD, age)
+    diskGlow.material.uniforms.uOpacity.value = fadeOut * unravel * (1 + 0.6 * age)
     galaxyMaterials.points.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
+    galaxyMaterials.points.uniforms.uPixelRatio.value = state.viewport.dpr
   })
 
   return (
@@ -262,8 +341,11 @@ export function Cosmos() {
       </group>
       <mesh geometry={clusterGeometry} material={clusterMaterial} frustumCulled={false} />
       <lineSegments geometry={clusterTrails.geometry} material={clusterTrails.material} frustumCulled={false} />
-      <points geometry={galaxy.points} material={galaxyMaterials.points} frustumCulled={false} />
-      <lineSegments geometry={galaxy.lines} material={galaxyMaterials.trails} frustumCulled={false} />
+      <group ref={spin}>
+        <mesh geometry={diskGlow.geometry} material={diskGlow.material} rotation-x={-Math.PI / 2} frustumCulled={false} />
+        <points geometry={galaxy.points} material={galaxyMaterials.points} frustumCulled={false} />
+        <lineSegments geometry={galaxy.lines} material={galaxyMaterials.trails} frustumCulled={false} />
+      </group>
     </group>
   )
 }

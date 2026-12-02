@@ -12,7 +12,9 @@ import {
   P_PLANCK,
   secondsLeft,
   PLANETS,
+  RIP_FACTOR,
   unbindAt,
+  YEAR,
   type Cosmos,
 } from './physics'
 
@@ -30,6 +32,9 @@ import {
 
 export type Level = 0 | 1 | 2 | 3
 
+/** Camera position of the opening shot (Scene.tsx); the home cluster is placed behind it. */
+export const OPENING_CAMERA = [13, 11, 27] as const
+
 /** The Sun's place in the galaxy: 8.2 kpc from the centre (Bland-Hawthorn & Gerhard 2016). */
 export const SUN_IN_GALAXY = { radius: 8.2, phi: 2.2, y: 0.02 }
 export const SUN_RELEASE = Math.log10(unbindAt(galaxyPeriod(SUN_IN_GALAXY.radius)))
@@ -39,48 +44,89 @@ export const EARTH_RELEASE = Math.log10(unbindAt(PLANETS[2].period))
 export const OCEAN_DIR = new Vector3(0.35, 0.42, 0.84).normalize()
 export const OCEAN_RELEASE = earthUnbindLog10(1)
 
-// While galaxies race away the view widens with the expansion (as a^0.7), so
-// you see space grow while the horizon closes in.
-const WEB_VIEW = 23.49 // 10 Mpc per unit today
-const webView = (p: number) => WEB_VIEW + 0.7 * Math.log10(cosmosAt(secondsLeft(p), webState).a)
+// The opening starts close on our galaxy turning, pulls back through its
+// satellites and the cluster, and reveals the cosmic web. Then the view widens
+// only as a^0.5 while space grows as a, so you watch the galaxies rush outward
+// ever faster. Once the horizon has shrunk to the size of the view, the view
+// follows it (radius ~12 units), so galaxies stream out to the red edge.
+const WEB_VIEW = 23.73 // 17.5 Mpc per unit today: the 280 Mpc web fills the frame
 const webState: Cosmos = { dt: 0, a: 1, hubble: 0, horizon: 0 }
+const webView = (p: number) => {
+  cosmosAt(secondsLeft(p), webState)
+  return Math.min(WEB_VIEW + 0.5 * Math.log10(webState.a), Math.log10(webState.horizon / 12))
+}
+const OPENING_END = 0.12
 const WEB_END = 0.2
+const opening = keyframes([
+  [0, 19.4], // 0.8 kpc per unit: the galaxy fills the screen
+  [0.035, 19.62],
+  [0.065, 20.35], // 7 kpc per unit: the satellites and nearest cluster galaxies
+  [0.1, 22.7],
+  [OPENING_END, webView(OPENING_END)],
+])
+
+// In the Solar System the view follows the orbit that is letting go right
+// now (period = time left / 0.28): it sits ~12 units from the Sun, the planets
+// inside still circle, the ones outside it fly off.
+const SOLAR_START = 0.53
+const SOLAR_END = 0.606
+const solarView = (p: number) => Math.log10((au * (secondsLeft(p) / RIP_FACTOR / YEAR) ** (2 / 3)) / 12)
 
 /** log10(metres per scene unit) along the timeline. */
 const zoomAfterWeb = keyframes([
   [WEB_END, webView(WEB_END)],
-  [0.235, 21.49], // 100 kpc: the home cluster
-  [0.355, 21.4],
+  [0.2025, webView(WEB_END) - 0.15],
+  // Cut to the cluster: the last bright thing in reach, alone in the void.
+  [0.2027, 21.7],
+  [0.21, 21.4],
+  [0.235, 20.95], // 30 kpc: the home cluster
+  [0.3, 21.05],
+  [0.356, 21.25],
+  // Cut back to our galaxy, now ~1 Mpc from the cluster: nothing to see between.
+  [0.3562, 19.95],
   [0.375, 19.49], // 1 kpc: the galaxy
   [0.5, 19.38],
-  [0.508, 19.3],
-  [0.53, 11.6], // 2.7 AU: the Solar System
-  [0.625, 11.1],
-  [0.628, 11.05],
-  [0.637, 7.5], // 3e7 m: Earth and Moon
-  [0.66, 7.45],
-  [0.672, 6.18], // 1500 km: the Earth
-  [0.78, 6.2],
-  [0.784, 6.15],
-  [0.786, -8.6], // a quick plunge: nothing to see between the Earth and its molecules
+  // Cut to the Sun, by now ~500 kpc from what is left of the galaxy core. Its
+  // neighbours are long gone: dive straight on to its comets.
+  [0.5008, 18.6],
+  [0.5025, 15.6],
+  [0.505, solarView(0.505)], // ~2000 AU per unit: the Oort cloud
+  [SOLAR_START, solarView(SOLAR_START)], // ~4 AU per unit: Neptune lets go
+  [0.57, solarView(0.57)],
+  [SOLAR_END, solarView(SOLAR_END)], // the Earth lets go: cut to it
+  [SOLAR_END + 0.0002, 6.75],
+  [0.617, 6.5],
+  [0.632, 6.4], // 2500 km: the Earth, turning
+  [0.66, 6.4],
+  [0.672, 6.18], // 1500 km
+  [0.772, 6.2],
+  [0.776, 6.1],
+  [0.7795, 4.6], // through the debris, toward a drop of ocean
+  [0.7805, -8.6], // nothing to see for 12 decades: rush through them
+  [0.7855, -8.9], // the water molecules
   [0.79, -9.6],
   [0.8, -10.7], // 0.2 Å: the molecule
-  [0.945, -10.75],
+  [0.918, -10.75],
+  [0.934, -11.25],
+  [0.935, -14.6], // cut in to the nucleus as its last electrons fly off
   [0.956, -14.8], // 1.6 fm: the nucleus
   [1, -15],
 ])
 
-/** Pans toward the next frame before diving into it. */
 // At the very end the view shrinks with the horizon around the one quark at
 // the centre, until the last Planck time; then the horizon closes on it.
 const END_TRACK = 0.97
 const endState: Cosmos = { dt: 0, a: 1, hubble: 0, horizon: 0 }
-const endView = (p: number) => Math.log10(cosmosAt(secondsLeft(Math.min(p, P_PLANCK)), endState).horizon) - 0.1
+// In the last instants the view widens a little faster than the horizon
+// shrinks, so the red edge closes in on the quark on screen too.
+const endView = (p: number) =>
+  Math.log10(cosmosAt(secondsLeft(Math.min(p, P_PLANCK)), endState).horizon) - 0.1 + 0.7 * smoothstep(0.975, 0.998, p)
 
+/** Pans toward the next frame before diving into it. */
 const DIVES: [start: number, end: number][] = [
-  [0.5, 0.508],
-  [0.625, 0.628],
-  [0.78, 0.784],
+  [0.5, 0.5008],
+  [SOLAR_END, SOLAR_END + 0.0002],
+  [0.772, 0.776],
 ]
 
 export const frame = {
@@ -98,21 +144,34 @@ export const frame = {
   /** offsets[i] = origin of level i inside level i - 1, in metres. */
   offsets: [new Vector3(), new Vector3(), new Vector3(), new Vector3()],
   resolution: [1, 1] as [number, number],
+  pixelRatio: 1,
 }
 
 const tmp = new Vector3()
 
-export function updateFrame(p: number, width: number, height: number) {
+export function updateFrame(p: number, width: number, height: number, pixelRatio: number) {
   frame.p = p
   frame.logDt = logDtAt(p)
   frame.dt = 10 ** frame.logDt
   frame.lookback = Math.max(0, logDtAt(Math.max(0, p - 0.0012)) - frame.logDt)
   cosmosAt(p >= 1 ? 0 : frame.dt, frame.cosmos)
-  if (p <= WEB_END) frame.logView = webView(p)
+  if (p <= OPENING_END) frame.logView = opening(p)
+  else if (p <= WEB_END) frame.logView = webView(p)
   else if (p < END_TRACK) frame.logView = zoomAfterWeb(p)
   else frame.logView = Math.min(zoomAfterWeb(p), endView(p))
+  // Round subjects are framed for the short side of the screen: pull back on
+  // narrow screens once the Earth fills the frame, and move in on wide ones,
+  // where the Sun, the Earth and the nucleus would otherwise look small.
+  const aspect = Math.log10(height / width)
+  const onEarth = (p >= SOLAR_END ? 1 : 0) * (1 - smoothstep(0.772, 0.776, p))
+  const closeUp = smoothstep(0.662, 0.674, p) * onEarth
+  const nucleus = smoothstep(0.934, 0.935, p) * (1 - smoothstep(0.96, 0.975, p))
+  const onSun = p > DIVES[0][1] && p < SOLAR_END ? 0.7 : 0
+  const wide = Math.max(onSun, onEarth - 0.5 * closeUp, nucleus)
+  frame.logView += 0.45 * closeUp * Math.max(0, aspect) + wide * Math.min(0, aspect)
   frame.view = 10 ** frame.logView
   frame.resolution = [width, height]
+  frame.pixelRatio = pixelRatio
 
   let level: Level = 0
   let blend = 0
@@ -159,6 +218,7 @@ export function placeGroup(group: Group, level: Level, unitMeters: number, mater
     u.uObserver.value.copy(tmp).divideScalar(-unitMeters)
     u.uHorizon.value = frame.cosmos.horizon / unitMeters
     u.uResolution.value.set(frame.resolution[0], frame.resolution[1])
+    u.uPixelRatio.value = frame.pixelRatio
   }
 }
 

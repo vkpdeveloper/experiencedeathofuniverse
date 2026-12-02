@@ -30,6 +30,7 @@ export function StarCloudPoints({ cloud, opacity = 1, sizeScale = 1, material, .
     if (mat.uniforms.uViewportHeight) {
       mat.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
     }
+    if (mat.uniforms.uPixelRatio) mat.uniforms.uPixelRatio.value = state.viewport.dpr
   })
 
   return <points geometry={geometry} material={mat} frustumCulled={false} {...props} />

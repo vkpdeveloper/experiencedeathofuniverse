@@ -21,7 +21,8 @@ export const TEAR_GLSL = /* glsl */ `
   uniform vec3 uObserver;
   uniform float uHorizon;
   uniform sampler2D uRedshift;
-  uniform vec2 uResolution;
+  uniform vec2 uResolution; // drawing buffer, device pixels
+  uniform float uPixelRatio; // device pixels per CSS pixel: minimum sizes are in CSS pixels
 
   float swell(float s) {
     s = clamp(s, -10.0, 20.0);
@@ -55,10 +56,12 @@ export const STREAK_VERTEX = /* glsl */ `
   varying float vCore;  // core diameter in px
   varying float vPointPx;
   float setStreak(vec4 clipNow, vec4 clipBefore, float corePx) {
-    vec2 d = toPixels(clipNow) - toPixels(clipBefore);
+    // A point at or behind the camera plane has no screen position: no streak.
+    bool inFront = clipNow.w > 1e-6 && clipBefore.w > 1e-6;
+    vec2 d = inFront ? toPixels(clipNow) - toPixels(clipBefore) : vec2(0.0);
     float len = length(d);
     vec2 dir = len > 1e-4 ? d / len : vec2(1.0, 0.0);
-    len = min(len, 180.0);
+    len = min(len, 180.0 * uPixelRatio);
     vStreak = vec3(dir, len);
     vCore = corePx;
     vPointPx = corePx + len;
@@ -76,7 +79,8 @@ export const STREAK_FRAGMENT = /* glsl */ `
     vec2 c = (gl_PointCoord - 0.5) * vec2(1.0, -1.0) * vPointPx;
     float t = clamp(dot(c, vStreak.xy), -0.5 * vStreak.z, 0.5 * vStreak.z);
     float r = length(c - vStreak.xy * t) / (0.5 * vCore);
-    if (r > 1.0) return 0.0;
+    // Written so a NaN fails it too: one NaN pixel would black out the whole bloom.
+    if (!(r <= 1.0)) return 0.0;
     float r2 = r * r;
     return exp(-r2 * 6.0) + 0.12 * exp(-r2 * 2.0);
   }
@@ -119,5 +123,6 @@ export function tearUniforms(redshift: Texture) {
     uHorizon: { value: 1e30 },
     uRedshift: { value: redshift },
     uResolution: { value: new Vector2(1, 1) },
+    uPixelRatio: { value: 1 },
   }
 }

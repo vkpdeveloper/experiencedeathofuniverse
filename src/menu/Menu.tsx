@@ -1,46 +1,51 @@
-import { CinematicEffects } from '../engine/CinematicEffects'
+import { useEffect, useRef } from 'react'
 import { navigate } from '../engine/route'
-import { Stage } from '../engine/Stage'
-import { Backdrop } from '../engine/universe/Backdrop'
-import { groups, scenarios } from '../scenarios'
+import { scenarios, type ScenarioMeta } from '../scenarios'
+
+/** A looping preview of the ending itself. Only plays while on screen. */
+function Tile({ scenario }: { scenario: ScenarioMeta }) {
+  const video = useRef<HTMLVideoElement>(null)
+
+  useEffect(() => {
+    const el = video.current
+    if (!el) return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) void el.play().catch(() => {})
+      else el.pause()
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  return (
+    <button
+      onClick={() => navigate(scenario.id)}
+      className="group relative aspect-[3/4] overflow-hidden bg-black text-left focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/70 md:aspect-auto"
+    >
+      <video
+        ref={video}
+        src={`/previews/${scenario.id}.mp4`}
+        poster={`/previews/${scenario.id}.jpg`}
+        muted
+        loop
+        playsInline
+        preload="metadata"
+        className="absolute inset-0 size-full object-cover transition duration-700 group-hover:scale-105"
+      />
+      <span className="absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-black/80 to-transparent" />
+      <span className="absolute bottom-3 left-3 text-base font-light text-white text-shadow-md sm:bottom-4 sm:left-4 sm:text-lg">
+        {scenario.title}
+      </span>
+    </button>
+  )
+}
 
 export function Menu() {
   return (
-    <>
-      <Stage interactive={false}>
-        <Backdrop />
-        <CinematicEffects bloom={1} />
-      </Stage>
-
-      <main className="menu-in relative min-h-dvh overflow-y-auto px-4 py-10 sm:px-8 sm:py-16">
-        <h1 className="mx-auto max-w-6xl text-3xl font-light tracking-tight text-white sm:text-5xl">How does it end?</h1>
-
-        <div className="mx-auto mt-10 grid max-w-6xl gap-8 sm:mt-14 md:grid-cols-2 xl:grid-cols-4">
-          {groups.map((group) => (
-            <section key={group.id}>
-              <h2 className="text-[11px] font-medium tracking-[0.18em] text-white/45 uppercase">{group.title}</h2>
-              <ul className="mt-3 flex flex-col gap-2">
-                {scenarios
-                  .filter((s) => s.group === group.id)
-                  .map((s) => (
-                    <li key={s.id}>
-                      <button
-                        onClick={() => navigate(s.id)}
-                        className="group w-full rounded-2xl bg-white/[0.04] p-4 text-left ring-1 ring-white/10 backdrop-blur-sm transition hover:bg-white/[0.09] hover:ring-white/25 focus-visible:outline-2 focus-visible:outline-white/60"
-                      >
-                        <span className="flex items-baseline gap-3">
-                          <span className="text-xs tabular-nums text-white/35">{String(s.number).padStart(2, '0')}</span>
-                          <span className="text-lg text-white">{s.title}</span>
-                        </span>
-                        <span className="mt-1 block pl-8 text-sm leading-snug text-white/55 group-hover:text-white/75">{s.line}</span>
-                      </button>
-                    </li>
-                  ))}
-              </ul>
-            </section>
-          ))}
-        </div>
-      </main>
-    </>
+    <main className="menu-in grid min-h-dvh grid-cols-2 gap-px bg-white/10 md:h-dvh md:grid-cols-4 md:grid-rows-3">
+      {scenarios.map((s) => (
+        <Tile key={s.id} scenario={s} />
+      ))}
+    </main>
   )
 }

@@ -46,7 +46,7 @@ const NOISE = /* glsl */ `
 `
 
 /** Edge of the visible sheet: fades out so space reads as unbounded. */
-export const SHEET_FADE: [number, number] = [70, 235]
+const SHEET_FADE: [number, number] = [70, 235]
 
 export type BraneUniforms = {
   uY: { value: number }
@@ -61,6 +61,9 @@ export type BraneUniforms = {
   uGlow: { value: number }
   uGlowColor: { value: Color }
   uMottle: { value: number }
+  uCharge: { value: number }
+  uRippleShow: { value: number }
+  uDrift: { value: number }
 }
 
 /** A brane: a cold sheet with a comoving grid, or a glowing sheet of hot plasma. */
@@ -78,6 +81,9 @@ export function createBraneMaterial(cold: Color) {
     uGlow: { value: 0 },
     uGlowColor: { value: new Color(1, 1, 1) },
     uMottle: { value: 0.4 },
+    uCharge: { value: 0 },
+    uRippleShow: { value: 0 },
+    uDrift: { value: 0 },
   }
   const material = new ShaderMaterial({
     uniforms,
@@ -108,6 +114,9 @@ export function createBraneMaterial(cold: Color) {
       uniform float uGlow;
       uniform vec3 uGlowColor;
       uniform float uMottle;
+      uniform float uCharge;
+      uniform float uRippleShow;
+      uniform float uDrift;
       ${NOISE}
       varying vec2 vXz;
       varying float vSlope;
@@ -136,17 +145,25 @@ export function createBraneMaterial(cold: Color) {
 
         // A faint, silky membrane: soft large-scale brightness variations plus
         // the comoving grid that shows space stretching and shrinking.
-        float silk = 0.75 + 0.5 * fbm(vXz * 0.018 + uSeedOff * 0.3);
+        // The silk drifts slowly with progress so the membrane is never still.
+        float silk = 0.7 + 0.6 * fbm(vXz * 0.018 + uSeedOff * 0.3 + uDrift * vec2(0.6, 0.35));
         float coldFade = 1.0 - smoothstep(0.02, 0.2, uGlow);
         float centre = 1.0 + 0.8 * exp(-r * r / 9000.0);
         float slope = 0.22 * min(vSlope, 1.0) * smoothstep(0.05, 0.3, vFacing);
         // Where a fold is seen edge-on, the ray crosses several layers of the
         // additive sheet; dim those so crests do not flare.
         float grazing = mix(0.25, 1.0, smoothstep(0.0, 0.3, vFacing));
-        vec3 cold = uCold * (0.08 * silk * centre + 0.08 * lines + slope) * coldFade * grazing;
+        // The frozen ripples show as a bright mottle: the same pattern becomes
+        // the hot spots after the collision, and then the new galaxies.
+        float seeds = uRippleShow * 0.16 * max(rippleField(vXz) * 2.2, 0.0);
+        // As the branes speed toward each other their energy grows: the
+        // sheets whiten (a visual cue, not a literal glow). Once they overlap
+        // each one dims so the pair stays readable rather than a white wall.
+        vec3 tone = mix(uCold, vec3(0.75, 0.82, 1.0), 0.5 * uCharge);
+        vec3 cold = tone * (0.11 * silk * centre + 0.09 * lines + slope + seeds) * (1.0 - 0.35 * uCharge) * coldFade * grazing;
 
-        float mottle = 1.0 + uMottle * rippleField(vXz) * 1.6;
-        vec3 hot = uGlowColor * uGlow * 1.5 * max(mottle, 0.0);
+        float mottle = 1.0 + uMottle * rippleField(vXz) * 1.8;
+        vec3 hot = uGlowColor * uGlow * 0.3 * max(mottle, 0.0);
 
         gl_FragColor = vec4((cold + hot) * edge * uOpacity, 1.0);
       }
@@ -167,6 +184,7 @@ export type DotUniforms = {
   uHomeBright: { value: number }
   uTint: { value: Color }
   uViewportHeight: { value: number }
+  uPixelRatio: { value: number }
   uWrinkle: { value: number }
   uWrinkleScale: { value: number }
   uRipple: { value: number }
@@ -185,6 +203,7 @@ export function createDotMaterial(webRadius: number) {
     uHomeBright: { value: 1 },
     uTint: { value: new Color(1, 1, 1) },
     uViewportHeight: { value: 1000 },
+    uPixelRatio: { value: 1 },
     uWrinkle: { value: 0 },
     uWrinkleScale: { value: 1 },
     uRipple: { value: 0 },
@@ -205,6 +224,7 @@ export function createDotMaterial(webRadius: number) {
       uniform float uBright;
       uniform float uHomeBright;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       ${NOISE}
       varying float vLight;
       void main() {
@@ -215,7 +235,8 @@ export function createDotMaterial(webRadius: number) {
         vec4 mv = modelViewMatrix * vec4(xz.x, uY + braneHeight(xz) + 0.4, xz.y, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
-        float minPx = 1.5;
+        // 1.5 CSS pixels, so galaxies look the same on 1x and 3x screens.
+        float minPx = 1.5 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         gl_PointSize = max(px, minPx);
         float edge = 1.0 - smoothstep(${SHEET_FADE[0].toFixed(1)}, ${SHEET_FADE[1].toFixed(1)}, length(xz));
@@ -252,6 +273,7 @@ export function createTintedStarMaterial() {
       uSizeScale: { value: 1 },
       uMinPixels: { value: 1.2 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
       uTint: { value: new Color(1, 1, 1) },
     },
     vertexShader: /* glsl */ `
@@ -260,15 +282,17 @@ export function createTintedStarMaterial() {
       uniform float uSizeScale;
       uniform float uMinPixels;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec3 vColor;
       varying float vDim;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = size * uSizeScale * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z;
-        vDim = clamp(px / uMinPixels, 0.0, 1.0);
+        float minPx = uMinPixels * uPixelRatio;
+        vDim = clamp(px / minPx, 0.0, 1.0);
         vDim *= vDim;
-        gl_PointSize = max(px, uMinPixels);
+        gl_PointSize = max(px, minPx);
         vColor = color;
       }
     `,

@@ -44,6 +44,7 @@ export function Flow({ seed }: { seed: number }) {
           uLevel: { value: 0 },
           uColor: { value: new Vector3(1, 1, 1) },
           uViewportHeight: { value: 1000 },
+          uPixelRatio: { value: 1 },
           uSeed: { value: (seed % 1000) * 0.013 },
         },
         vertexShader: /* glsl */ `
@@ -52,6 +53,7 @@ export function Flow({ seed }: { seed: number }) {
           attribute float size;
           uniform float uShift;
           uniform float uViewportHeight;
+          uniform float uPixelRatio;
           uniform float uSeed;
           varying float vLight;
           void main() {
@@ -61,8 +63,9 @@ export function Flow({ seed }: { seed: number }) {
             vec4 mv = modelViewMatrix * vec4(p, 1.0);
             gl_Position = projectionMatrix * mv;
             float depth = max(-mv.z, 1e-4);
-            float px = size * r * projectionMatrix[1][1] * uViewportHeight * 0.5 / depth;
-            gl_PointSize = clamp(px, 1.5, 180.0);
+            // Sizes below are in CSS pixels, so the flow looks the same on 1x and 3x screens.
+            float px = size * r * projectionMatrix[1][1] * uViewportHeight * 0.5 / depth / uPixelRatio;
+            gl_PointSize = clamp(px, 1.5, 180.0) * uPixelRatio;
             // Fade in and out at the ends of the zoom, and when a clump would fill the lens.
             float ends = smoothstep(0.0, 0.18, f) * (1.0 - smoothstep(0.78, 1.0, f));
             float lens = 1.0 - smoothstep(90.0, 180.0, px);
@@ -107,6 +110,7 @@ export function Flow({ seed }: { seed: number }) {
     u.uLevel.value = look.flowLevel
     u.uColor.value.set(...look.flowColor)
     u.uViewportHeight.value = state.size.height * state.viewport.dpr
+    u.uPixelRatio.value = state.viewport.dpr
     if (points.current) points.current.visible = look.flowLevel > 0.002
   })
 

@@ -14,10 +14,11 @@ import { megaparsec } from '../../engine/physics/constants'
 import { createRng, deriveSeed } from '../../engine/random'
 import { makeCosmicWeb } from '../../engine/universe/cosmicWeb'
 import { ATLAS_GRID, ATLAS_KINDS, createGalaxyAtlas } from '../../engine/universe/galaxyAtlas'
-import { frame, placeGroup, viewBand } from './frame'
+import { smoothstep } from '../../engine/mapping'
+import { frame, OPENING_CAMERA, placeGroup, viewBand } from './frame'
 import { tearUniforms, TEAR_GLSL } from './glsl'
 import { orbitAngle, stretchOf } from './motion'
-import { clusterPeriod, cosmosAt, unbindAt, type Cosmos } from './physics'
+import { clusterPeriod, cosmosAt, logDtAt, unbindAt, type Cosmos } from './physics'
 
 // Galaxies as camera-facing sprites from the engine's galaxy atlas.
 // - The cosmic web (units: Mpc) simply rides the expansion: r = a(t) r_today.
@@ -25,10 +26,14 @@ import { clusterPeriod, cosmosAt, unbindAt, type Cosmos } from './physics'
 //   galaxy's orbit, outer members first, then they drift off radially and
 //   stretch along their motion.
 
+/** Comoving Mpc: about the size of a galaxy group. */
+const CROWD_RADIUS = 2
+
 const vertexShader = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_vertex>
   ${TEAR_GLSL}
+  #define CROWD_RADIUS ${CROWD_RADIUS.toFixed(1)}
   attribute vec3 offset;
   attribute float gSize;
   attribute float rotation;
@@ -42,10 +47,12 @@ const vertexShader = /* glsl */ `
   uniform vec3 uCenter;
   uniform vec3 uCenterBefore;
   #else
+  attribute float crowd;
   uniform float uExpansion;
   uniform float uExpansionBefore;
   #endif
   uniform float uSizeScale;
+  uniform float uGlowSize;
   varying vec2 vUv;
   varying vec3 vLight;
 
@@ -73,9 +80,13 @@ const vertexShader = /* glsl */ `
     #endif
     vec4 mv = modelViewMatrix * vec4(now, 1.0);
     vec4 mvBefore = modelViewMatrix * vec4(before, 1.0);
-    float worldSize = gSize * uSizeScale * length(modelMatrix[0].xyz);
+    #ifdef GLOW
+      float worldSize = uGlowSize * length(modelMatrix[0].xyz);
+    #else
+      float worldSize = gSize * uSizeScale * length(modelMatrix[0].xyz);
+    #endif
     float px = worldSize * projectionMatrix[1][1] * uResolution.y * 0.5 / max(-mv.z, 1e-6);
-    float minPx = 1.6;
+    float minPx = 1.6 * uPixelRatio;
     float flux = clamp(px / minPx, 0.0, 1.0);
     float scale = max(px, minPx) / max(px, 1e-6);
 
@@ -101,8 +112,31 @@ const vertexShader = /* glsl */ `
 
     float gx = mod(cell, ${ATLAS_GRID}.0);
     float gy = floor(cell / ${ATLAS_GRID}.0);
-    vUv = (vec2(gx, ${ATLAS_GRID - 1}.0 - gy) + uv) / ${ATLAS_GRID}.0;
+    #ifdef GLOW
+      vUv = uv;
+    #else
+      vUv = (vec2(gx, ${ATLAS_GRID - 1}.0 - gy) + uv) / ${ATLAS_GRID}.0;
+    #endif
     vLight = redshiftTint(now) * brightness * pow(flux, 0.4) / stretch;
+    #ifndef CLUSTER
+      // Crowding: once a group shrinks on screen toward the size of one
+      // sprite (or haze), its galaxies overlap and would add up to a white
+      // blob. Share the light instead, as a real exposure of the group would.
+      float groupPx = CROWD_RADIUS * uExpansion * length(modelMatrix[0].xyz) * projectionMatrix[1][1] * uResolution.y * 0.5 / max(-mv.z, 1e-6);
+      float overlap = crowd * min(1.0, pow(max(px, minPx) / max(groupPx, 1e-6), 2.0));
+      #ifdef GLOW
+        vLight /= max(1.0, overlap * 1.2);
+      #else
+        vLight /= max(1.0, overlap * 0.3);
+      #endif
+    #endif
+    #ifdef GLOW
+      // A haze right next to the camera would wash out the frame.
+      vLight *= smoothstep(3.0, 10.0, -mv.z / worldSize);
+    #elif !defined(CLUSTER)
+      // So would web galaxies sweeping past the lens.
+      vLight *= smoothstep(2.0, 8.0, -mv.z);
+    #endif
   }
 `
 
@@ -114,19 +148,36 @@ const fragmentShader = /* glsl */ `
   varying vec3 vLight;
   void main() {
     #include <logdepthbuf_fragment>
-    vec3 col = texture2D(uAtlas, vUv).rgb;
-    gl_FragColor = vec4(col * vLight * uOpacity * 2.2, 1.0);
+    #ifdef GLOW
+      // Soft light of a whole stretch of filament (see makeWeb).
+      vec2 d = vUv * 2.0 - 1.0;
+      float r2 = dot(d, d);
+      if (r2 > 1.0) discard;
+      vec3 col = vec3(1.0, 0.86, 0.72) * (exp(-r2 * 5.0) - 0.0067);
+      gl_FragColor = vec4(col * vLight * uOpacity, 1.0);
+    #else
+      vec3 col = texture2D(uAtlas, vUv).rgb;
+      gl_FragColor = vec4(col * vLight * uOpacity * 2.2, 1.0);
+    #endif
   }
 `
 
-function createGalaxyMaterial(atlas: Texture, redshift: Texture, cluster: boolean) {
+const DEFINES = {
+  web: {},
+  glow: { GLOW: '' },
+  cluster: { CLUSTER: '' },
+  clusterGlow: { CLUSTER: '', GLOW: '' },
+}
+
+function createGalaxyMaterial(atlas: Texture, redshift: Texture, kind: keyof typeof DEFINES) {
   return new ShaderMaterial({
-    defines: cluster ? { CLUSTER: '' } : {},
+    defines: DEFINES[kind],
     uniforms: {
       ...tearUniforms(redshift),
       uAtlas: { value: atlas },
       uOpacity: { value: 1 },
       uSizeScale: { value: 1 },
+      uGlowSize: { value: 1 },
       uExpansion: { value: 1 },
       uExpansionBefore: { value: 1 },
       uCenter: { value: new Vector3() },
@@ -215,11 +266,12 @@ function makeCluster(seed: number) {
     brightness[i] = central ? 1.6 : Math.exp(rng.normal() * 0.45)
   }
 
-  const [cx, cy, cz] = rng.direction()
   const centerMpc = 0.5
   return {
     count,
-    center: new Vector3(cx, cy * 0.4, cz).normalize().multiplyScalar(centerMpc * 10),
+    // Behind our galaxy as seen from the opening shot, a little to one side,
+    // so the pull-back reveals the cluster around us.
+    center: new Vector3(...OPENING_CAMERA).normalize().negate().applyAxisAngle(Y_AXIS, 0.15).multiplyScalar(centerMpc * 10),
     /** We orbit the centre too, and are torn from it like everyone else. */
     homeRelease: Math.log10(unbindAt(clusterPeriod(centerMpc))),
     instances: {
@@ -239,22 +291,36 @@ function makeCluster(seed: number) {
 // --- Cosmic web --------------------------------------------------------------
 
 function makeWeb(seed: number) {
-  const web = makeCosmicWeb(seed, { count: 20000, radius: 280 })
+  const web = makeCosmicWeb(seed, { count: 60000, radius: 280 })
   const rng = createRng(deriveSeed(seed, 'big-rip-local-web'))
-  // Clusters sit where filaments meet. Thread a few filaments from our cluster
-  // to the nearest nodes of the web, reusing one in five web galaxies, so the
-  // neighbourhood that stays in reach longest is not empty.
+  // The web generator only draws bright galaxies (~7e-4 per Mpc^3). Around us
+  // the real count, dwarfs included, is ~0.1 per Mpc^3 (Karachentsev 2013), and
+  // the last galaxies inside the shrinking horizon are the nearest ones. So one
+  // in three web galaxies is moved into our neighbourhood, within ~50 Mpc:
+  // groups scattered through it, and filaments threaded from our cluster
+  // toward the nearest nodes.
   const nodes = web.clusters
     .map((c) => ({ c, d: Math.hypot(c[0], c[1], c[2]) }))
     .sort((a, b) => a.d - b.d)
-    .slice(0, 4)
+    .slice(0, 6)
+  const groups = Array.from({ length: 90 }, () => {
+    const [dx, dy, dz] = rng.direction()
+    const r = 5 + 45 * rng.next() ** 0.9
+    return [dx * r, dy * r, dz * r]
+  })
+  const o = web.offsets
   for (let i = 0; i < web.count; i++) {
-    const o = web.offsets
-    if (i % 5 === 0) {
-      const { c, d } = nodes[i % nodes.length]
-      const t = Math.min(d, 90) / d * rng.next() ** 1.6
-      const spread = 0.8 + 1.6 * t
-      o.set([c[0] * t + rng.normal() * spread, c[1] * t + rng.normal() * spread, c[2] * t + rng.normal() * spread], i * 3)
+    if (i % 3 === 0) {
+      if (i % 6 === 0 || i % 9 === 0) {
+        const g = rng.pick(groups)
+        const s = rng.range(0.8, 3)
+        o.set([g[0] + rng.normal() * s, g[1] + rng.normal() * s, g[2] + rng.normal() * s], i * 3)
+      } else {
+        const { c, d } = nodes[i % nodes.length]
+        const t = (Math.min(d, 60) / d) * rng.next() ** 1.5
+        const spread = 1.6 + 0.08 * t * d
+        o.set([c[0] * t + rng.normal() * spread, c[1] * t + rng.normal() * spread, c[2] * t + rng.normal() * spread], i * 3)
+      }
     }
     // The home cluster is drawn separately.
     if (Math.hypot(o[i * 3], o[i * 3 + 1], o[i * 3 + 2]) < 3.5) web.brightness[i] = 0
@@ -268,12 +334,48 @@ function makeWeb(seed: number) {
       cell: { data: web.cells, size: 1 },
       tilt: { data: web.tilts, size: 1 },
       brightness: { data: web.brightness, size: 1 },
+      crowd: { data: crowding(web.offsets, web.brightness), size: 1 },
     } satisfies Instances,
   }
 }
 
+/**
+ * Galaxies within CROWD_RADIUS (comoving Mpc) of each one, counted on a grid
+ * of cells that size (3×3×3 block, scaled to the sphere's volume).
+ */
+function crowding(offsets: Float32Array, brightness: Float32Array) {
+  const count = brightness.length
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`
+  const cellOf = (i: number) => [0, 1, 2].map((k) => Math.floor(offsets[i * 3 + k] / CROWD_RADIUS))
+  const cells = new Map<string, number>()
+  for (let i = 0; i < count; i++) {
+    if (brightness[i] === 0) continue
+    const k = key(...(cellOf(i) as [number, number, number]))
+    cells.set(k, (cells.get(k) ?? 0) + 1)
+  }
+  const crowd = new Float32Array(count)
+  const sphere = (4 / 3) * Math.PI / 27
+  for (let i = 0; i < count; i++) {
+    const [x, y, z] = cellOf(i)
+    let n = 0
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) n += cells.get(key(x + dx, y + dy, z + dz)) ?? 0
+    crowd[i] = n * sphere
+  }
+  return crowd
+}
+
+const GLOW = 0.16
 const before: Cosmos = { dt: 0, a: 1, hubble: 0, horizon: 0 }
 const centerTmp = new Vector3()
+const centerNow = new Vector3()
+
+/**
+ * Scene-unit shift that centres the frame on the cluster while we watch it
+ * (it sits ~0.5 Mpc from us). Set here each frame, before Galaxy reads it
+ * (Scene renders Galaxies first), so our galaxy moves with its cluster.
+ */
+export const clusterPan = new Vector3()
 
 export function Galaxies({ seed, redshift }: { seed: number; redshift: Texture }) {
   const webGroup = useRef<Group>(null)
@@ -281,8 +383,10 @@ export function Galaxies({ seed, redshift }: { seed: number; redshift: Texture }
   const atlas = useMemo(() => createGalaxyAtlas(deriveSeed(seed, 'big-rip-atlas')), [seed])
   const web = useMemo(() => makeWeb(seed), [seed])
   const cluster = useMemo(() => makeCluster(seed), [seed])
-  const webMaterial = useMemo(() => createGalaxyMaterial(atlas, redshift, false), [atlas, redshift])
-  const clusterMaterial = useMemo(() => createGalaxyMaterial(atlas, redshift, true), [atlas, redshift])
+  const webMaterial = useMemo(() => createGalaxyMaterial(atlas, redshift, 'web'), [atlas, redshift])
+  const glowMaterial = useMemo(() => createGalaxyMaterial(atlas, redshift, 'glow'), [atlas, redshift])
+  const clusterMaterial = useMemo(() => createGalaxyMaterial(atlas, redshift, 'cluster'), [atlas, redshift])
+  const clusterGlowMaterial = useMemo(() => createGalaxyMaterial(atlas, redshift, 'clusterGlow'), [atlas, redshift])
   const webGeometry = useInstancedSprites(web.instances, web.count)
   const clusterGeometry = useInstancedSprites(cluster.instances, cluster.count)
 
@@ -290,9 +394,11 @@ export function Galaxies({ seed, redshift }: { seed: number; redshift: Texture }
     () => () => {
       atlas.dispose()
       webMaterial.dispose()
+      glowMaterial.dispose()
       clusterMaterial.dispose()
+      clusterGlowMaterial.dispose()
     },
-    [atlas, webMaterial, clusterMaterial],
+    [atlas, webMaterial, glowMaterial, clusterMaterial, clusterGlowMaterial],
   )
 
   useFrame(() => {
@@ -300,41 +406,61 @@ export function Galaxies({ seed, redshift }: { seed: number; redshift: Texture }
     const c = clusterGroup.current
     if (!w || !c) return
 
-    const webFade = viewBand(20.5, 30)
+    // After the web shot, fade the web quickly as we close in on the cluster.
+    const webFade = frame.p > 0.2 ? 1 - smoothstep(0.2025, 0.2027, frame.p) : viewBand(20.5, 30)
     w.visible = webFade > 0 && frame.p < 0.5
     if (w.visible) {
-      placeGroup(w, 0, megaparsec, [webMaterial])
-      const u = webMaterial.uniforms
-      u.uExpansion.value = frame.cosmos.a
-      u.uExpansionBefore.value = cosmosAt(10 ** (frame.logDt + frame.lookback), before).a
-      u.uOpacity.value = webFade
-      u.uSizeScale.value = 7
+      placeGroup(w, 0, megaparsec, [webMaterial, glowMaterial])
+      const aBefore = cosmosAt(10 ** (frame.logDt + frame.lookback), before).a
+      for (const m of [webMaterial, glowMaterial]) {
+        const u = m.uniforms
+        u.uExpansion.value = frame.cosmos.a
+        u.uExpansionBefore.value = aBefore
+        u.uOpacity.value = webFade
+      }
+      webMaterial.uniforms.uSizeScale.value = 7
+      // Exaggerated for visibility: each galaxy also lights a 3 Mpc haze, so
+      // the filaments read as threads of light the way deep surveys show them.
+      // The haze grows as sqrt(a) so the thinning web still reads as a web.
+      glowMaterial.uniforms.uGlowSize.value = 3 * Math.sqrt(frame.cosmos.a)
+      glowMaterial.uniforms.uOpacity.value = webFade * GLOW * smoothstep(23.0, 23.6, frame.logView)
     }
+
+    const panWeight = smoothstep(0.205, 0.225, frame.p) * (1 - smoothstep(0.356, 0.3562, frame.p))
+    placeCenter(cluster.center, cluster.homeRelease, frame.logDt, clusterPan)
+    clusterPan.multiplyScalar((-panWeight * CLUSTER_UNIT) / frame.view)
 
     const clusterFade = viewBand(19.2, 30)
     c.visible = clusterFade > 0 && frame.p < 0.53
     if (c.visible) {
-      placeGroup(c, 0, CLUSTER_UNIT, [clusterMaterial])
-      const u = clusterMaterial.uniforms
-      const k = (logDt: number) => stretchOf(cluster.homeRelease - logDt)
-      // The centre orbits us (equivalently, we orbit it) until we are torn away.
-      const turn = (logDt: number) => orbitAngle(0, clusterPeriod(0.5), 10 ** logDt, cluster.homeRelease, logDt)
-      const place = (logDt: number, out: Vector3) =>
-        out.copy(cluster.center).applyAxisAngle(Y_AXIS, turn(logDt)).multiplyScalar(k(logDt))
-      place(frame.logDt, u.uCenter.value)
-      place(frame.logDt + frame.lookback, centerTmp)
-      u.uCenterBefore.value.copy(centerTmp)
-      u.uOpacity.value = clusterFade
-      u.uSizeScale.value = 1.5
+      placeGroup(c, 0, CLUSTER_UNIT, [clusterMaterial, clusterGlowMaterial])
+      c.position.add(clusterPan)
+      // Early on the cluster turns slowly: streaks would only smear its sprites.
+      const lookback = frame.lookback * smoothstep(0.16, 0.24, frame.p)
+      placeCenter(cluster.center, cluster.homeRelease, frame.logDt, centerNow)
+      placeCenter(cluster.center, cluster.homeRelease, frame.logDt + lookback, centerTmp)
+      for (const m of [clusterMaterial, clusterGlowMaterial]) {
+        const u = m.uniforms
+        u.uLookback.value = lookback
+        u.uCenter.value.copy(centerNow)
+        u.uCenterBefore.value.copy(centerTmp)
+        u.uOpacity.value = clusterFade
+      }
+      clusterMaterial.uniforms.uSizeScale.value = 1.5
+      // Seen from far away the cluster is a knot of light (same exaggeration as the web).
+      clusterGlowMaterial.uniforms.uGlowSize.value = 4
+      clusterGlowMaterial.uniforms.uOpacity.value = clusterFade * 0.12 * smoothstep(21.6, 22.6, frame.logView)
     }
   })
 
   return (
     <>
       <group ref={webGroup}>
+        <mesh geometry={webGeometry} material={glowMaterial} frustumCulled={false} />
         <mesh geometry={webGeometry} material={webMaterial} frustumCulled={false} />
       </group>
       <group ref={clusterGroup}>
+        <mesh geometry={clusterGeometry} material={clusterGlowMaterial} frustumCulled={false} />
         <mesh geometry={clusterGeometry} material={clusterMaterial} frustumCulled={false} />
       </group>
     </>
@@ -342,3 +468,13 @@ export function Galaxies({ seed, redshift }: { seed: number; redshift: Texture }
 }
 
 const Y_AXIS = new Vector3(0, 1, 0)
+const HOME_PERIOD = clusterPeriod(0.5)
+const turn = (logDt: number, homeRelease: number) => orbitAngle(0, HOME_PERIOD, 10 ** logDt, homeRelease, logDt)
+/** Set so the cluster sits where makeCluster put it at this moment of the opening. */
+const TURN_REF_LOGDT = logDtAt(0.04)
+
+/** The cluster centre orbits us (equivalently, we orbit it) until we are torn away. */
+function placeCenter(center: Vector3, homeRelease: number, logDt: number, out: Vector3) {
+  const angle = turn(logDt, homeRelease) - turn(TURN_REF_LOGDT, homeRelease)
+  return out.copy(center).applyAxisAngle(Y_AXIS, angle).multiplyScalar(stretchOf(homeRelease - logDt))
+}

@@ -35,6 +35,8 @@ export function createLocalGroupMaterial(lut: Texture) {
       uMatter: { value: 1 },
       uLogY10k: { value: Math.log10(relativeLuminance(1e4)) },
       uMinPixels: { value: 1.3 },
+      uPixelRatio: { value: 1 },
+      uSwirl: { value: 0 },
       uViewportHeight: { value: 1000 },
     },
     vertexShader: /* glsl */ `
@@ -64,7 +66,9 @@ export function createLocalGroupMaterial(lut: Texture) {
       uniform float uBhView;
       uniform float uMatter; // fraction of ordinary matter left
       uniform float uLogY10k;
-      uniform float uMinPixels;
+      uniform float uMinPixels; // CSS pixels
+      uniform float uPixelRatio;
+      uniform float uSwirl;
       uniform float uViewportHeight;
 
       varying vec3 vColor;
@@ -84,6 +88,12 @@ export function createLocalGroupMaterial(lut: Texture) {
         return vec3(cos(th) * r, p.y + k * 0.25 * r * sin(th - uTidePhase[f]), sin(th) * r);
       }
 
+      // Rotation of v about the unit axis k (Rodrigues).
+      vec3 turn(vec3 v, vec3 k, float a) {
+        float c = cos(a), s = sin(a);
+        return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
+      }
+
       void main() {
         int f = int(frame.x + 0.5);
         int h = int(frame.y + 0.5);
@@ -100,8 +110,14 @@ export function createLocalGroupMaterial(lut: Texture) {
         if (late.x > 0.0) {
           float span = rem > 2.5 ? 2.5 : 0.7;
           float s = clamp((eta - late.x) / span, 0.0, 1.0);
-          settled += uRemMat * outward * (1.0 - (1.0 - s) * (1.0 - s) * (1.0 - s));
+          // Ejected stars are unbound and keep coasting outward forever
+          // (slowed down here so the cloud is seen to thin, not to vanish).
+          float coast = rem > 2.5 ? 0.0 : 0.07 * max(eta - late.x - span, 0.0);
+          settled += uRemMat * outward * (1.0 - (1.0 - s) * (1.0 - s) * (1.0 - s) + coast);
         }
+        // Black holes left in the core orbit each other. Real orbits take ~10^8
+        // years, far too fast for this clock, so they turn at a watchable pace.
+        if (rem > 2.5) settled = turn(settled, uOrbitNormal, uSwirl * (0.5 + 1.0 * late.w) * smoothstep(30.0, 40.0, eta));
         if (late.y > 0.0) settled *= 1.0 - smoothstep(late.y - 4.0, late.y, eta);
         vec3 p = mix(w, settled, m);
         // Curved, swirling paths while the two galaxies churn together.
@@ -162,7 +178,9 @@ export function createLocalGroupMaterial(lut: Texture) {
           float gone = 37.7 + 1.3 * late.w;
           float left = 1.0 - smoothstep(gone - 0.8, gone, eta);
           vec3 ember = mix(vec3(0.6, 0.66, 1.0), vec3(0.95, 0.42, 0.22), pow(uMatter, 0.3));
-          ghost = ember * 0.3 * uGhost * left * (0.6 + 0.8 * fract(late.w * 7.31));
+          // Each one flares briefly as the last of its mass turns to light.
+          float flare = smoothstep(gone - 0.8, gone - 0.35, eta) * (1.0 - smoothstep(gone - 0.35, gone, eta));
+          ghost = ember * 0.3 * uGhost * left * (0.6 + 0.8 * fract(late.w * 7.31)) * (1.0 + 4.0 * flare);
         }
         if (rem > 2.5 && dead) {
           float d = eta - late.z;
@@ -176,8 +194,9 @@ export function createLocalGroupMaterial(lut: Texture) {
         gl_Position = projectionMatrix * mv;
         float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-9);
         // Unresolved points keep a minimum size but lose brightness (flux is conserved).
-        float dim = clamp(px / uMinPixels, 0.0, 1.0);
-        gl_PointSize = clamp(max(px, uMinPixels), 0.0, 48.0);
+        float minPx = uMinPixels * uPixelRatio;
+        float dim = clamp(px / minPx, 0.0, 1.0);
+        gl_PointSize = clamp(max(px, minPx), 0.0, 48.0 * uPixelRatio);
         // Ghosts are a diagram, not light, so they keep a readable brightness.
         vColor = col * dim * dim + ghost * sqrt(dim);
         if (dot(vColor, vColor) < 1e-9) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);

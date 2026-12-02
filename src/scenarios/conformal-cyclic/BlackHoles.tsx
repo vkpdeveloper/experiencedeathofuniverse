@@ -31,7 +31,7 @@ function buildGeometry() {
     taus[i] = b.logTau
     kinds[i] = b.kind
     sizes[i] =
-      b.kind === BhKind.Cluster ? 6 : b.kind === BhKind.Stellar ? 0.9 : 1.1 + 1.6 * Math.max(0, (b.logMass - 6) / 3.5)
+      b.kind === BhKind.Cluster ? 9 : b.kind === BhKind.Stellar ? 1.4 : 2 + 2.5 * Math.max(0, (b.logMass - 6) / 3.5)
   })
   const g = new InstancedBufferGeometry()
   const quad = new PlaneGeometry(1, 1)
@@ -54,11 +54,13 @@ function createMaterial() {
       uLogT: { value: 10 },
       uReveal: { value: 0 },
       uHomeReveal: { value: 0 },
+      uHomeGrow: { value: 0 },
       uFold: { value: 0 },
       uHandover: { value: 1 },
       uHideHome: { value: 0 },
       uFoldRadius: { value: FOLD_RADIUS },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       ${BB_GLSL}
@@ -69,11 +71,13 @@ function createMaterial() {
       uniform float uLogT;
       uniform float uReveal;
       uniform float uHomeReveal;
+      uniform float uHomeGrow;
       uniform float uFold;
       uniform float uHandover;
       uniform float uHideHome;
       uniform float uFoldRadius;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying vec3 vRing;
       varying vec3 vFlash;
@@ -88,18 +92,19 @@ function createMaterial() {
         float flash = x >= 0.0 ? exp(-x / (stellar ? 0.15 : 0.5)) : 0.0;
         float after = x >= 0.0 ? smoothstep(0.0, 0.8, x) : 0.0;
 
-        vRing = stellar ? vec3(0.0) : blackbody(mix(3.0, 4.6, heat)) * (0.55 + 2.2 * heat * heat) * alive * reveal;
+        vRing = blackbody(mix(3.0, 4.6, heat)) * (stellar ? 0.35 + 1.2 * heat : 1.3 + 2.2 * heat * heat) * alive * reveal;
         vFlash = blackbody(4.8) * (stellar ? 1.6 : 4.0) * flash * reveal;
-        vEmber = stellar ? vec3(0.0) : blackbody(3.6) * 1.1 * after * uHandover * (home ? 1.0 - uHideHome : 1.0) * reveal;
+        vEmber = stellar ? vec3(0.0) : blackbody(3.6) * 2.0 * after * uHandover * (home ? 1.0 - uHideHome : 1.0) * reveal;
 
-        float worldSize = home ? mix(0.0024, 2.2, uReveal) : bhSize;
+        float worldSize = home ? mix(0.0024, 2.2, uHomeGrow) : bhSize;
         worldSize *= 1.0 + 5.0 * flash;
         vec3 dir = dot(offset, offset) > 1e-8 ? normalize(offset) : vec3(0.0);
         vec3 center = mix(offset, dir * uFoldRadius, uFold);
 
         vec4 mv = modelViewMatrix * vec4(center, 1.0);
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        float minPx = 3.0;
+        // At least 3 CSS px, so phones (dpr 3) show the same rings as desktops.
+        float minPx = 3.0 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vRing *= flux;
@@ -122,7 +127,7 @@ function createMaterial() {
         if (r > 1.0) discard;
         float ring = exp(-pow((r - 0.36) / 0.07, 2.0)) + 0.18 * exp(-pow((r - 0.4) / 0.3, 2.0));
         float flash = exp(-r * r * 6.0);
-        float ember = exp(-r * r * 26.0) + 0.15 * exp(-r * r * 5.0);
+        float ember = exp(-r * r * 16.0) + 0.25 * exp(-r * r * 4.0);
         gl_FragColor = vec4(vRing * ring + vFlash * flash + vEmber * ember, 1.0);
       }
     `,
@@ -150,10 +155,12 @@ export function BlackHoles() {
     u.uLogT.value = frame.logAge
     u.uReveal.value = frame.reveal
     u.uHomeReveal.value = frame.homeReveal
+    u.uHomeGrow.value = frame.homeGrow
     u.uFold.value = frame.fold
     u.uHandover.value = frame.handover
     u.uHideHome.value = frame.hideHome
     u.uViewportHeight.value = state.size.height * state.viewport.dpr
+    u.uPixelRatio.value = state.viewport.dpr
   })
 
   return <mesh geometry={geometry} material={material} frustumCulled={false} />

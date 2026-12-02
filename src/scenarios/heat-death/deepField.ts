@@ -50,6 +50,7 @@ export function createRedshiftedDeepFieldMaterial(seed: number, lut: Texture) {
       uOpacity: { value: 1 },
       uSizeScale: { value: 6 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
       uLogYGalaxy: { value: Math.log10(relativeLuminance(GALAXY_T)) },
     },
     vertexShader: /* glsl */ `
@@ -63,6 +64,7 @@ export function createRedshiftedDeepFieldMaterial(seed: number, lut: Texture) {
       uniform float uScale;
       uniform float uSizeScale;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       uniform float uLogYGalaxy;
       varying vec2 vUv;
       varying vec3 vLight;
@@ -74,7 +76,7 @@ export function createRedshiftedDeepFieldMaterial(seed: number, lut: Texture) {
         vec4 mv = modelViewMatrix * vec4(center, 1.0);
         float worldSize = gSize * uSizeScale;
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
-        float minPx = 2.2;
+        float minPx = 2.2 * uPixelRatio; // CSS pixels
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vec2 corner = position.xy;

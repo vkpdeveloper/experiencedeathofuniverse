@@ -1,20 +1,32 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo } from 'react'
-import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, ShaderMaterial } from 'three'
+import { useEffect, useMemo, useRef } from 'react'
+import {
+  AdditiveBlending,
+  BackSide,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  type Data3DTexture,
+  type Mesh,
+  ShaderMaterial,
+  SphereGeometry,
+  Vector3,
+} from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed } from '../../engine/random'
 import { sampleStellarTemperature } from '../../engine/universe/makeGalaxy'
 import { getProgress } from '../../engine/timeline'
-import { EMBER_K, progressAtLog } from './physics'
+import { EMBER_K, galaxyDissolved, logYearsAt, progressAtLog, starlightAt, yearsAt } from './physics'
 
 // The sky at infinity. Today: a galaxy's stars with a Milky Way band. Each
 // star burns out on its own schedule and leaves a remnant (white dwarf,
 // neutron star or black hole); dark planets and brown dwarfs join them. Once
 // the curvature glow is switched on, every remnant shows as a faint ember that
-// winks out with a small flash when its own lifetime runs out.
+// winks out with a small flash when its own lifetime runs out. Long before
+// that the galaxy itself dissolves, scattering the remnants across the sky.
 
 const STARS = 15000
-/** Faint unresolved stars that make the Milky Way's diffuse glow. */
+/** Faint resolved stars in the Milky Way band (its diffuse glow is the band shader). */
 const BAND = 60000
 const DARK_BODIES = 6000
 
@@ -39,9 +51,11 @@ export function createSkyMaterial() {
       uEmberGain: { value: 0 },
       uEmber: { value: new Color(...blackbodyRgb(EMBER_K)) },
       uPixelRatio: { value: 1 },
+      uDissolve: { value: 0 },
     },
     vertexShader: /* glsl */ `
       attribute vec3 color;
+      attribute vec3 scatter;
       attribute float size;
       attribute float starEnd;
       attribute float remnantEnd;
@@ -49,11 +63,13 @@ export function createSkyMaterial() {
       uniform float uProgress;
       uniform float uEmberGain;
       uniform float uPixelRatio;
+      uniform float uDissolve;
       varying vec3 vColor;
       varying float vEmber;
       varying float vFlash;
       void main() {
-        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * position, 1.0);
+        vec3 dir = normalize(mix(position, scatter, uDissolve));
+        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * dir, 1.0);
         float p = uProgress;
         float star = 1.0 - smoothstep(starEnd - 0.004, starEnd + 0.004, p);
         float alive = 1.0 - step(remnantEnd, p);
@@ -80,12 +96,78 @@ export function createSkyMaterial() {
         gl_FragColor = vec4(col * exp(-r2 * 5.0), 1.0);
       }
     `,
-    transparent: true,
+    // Drawn first, in the opaque pass, and never depth tested, so it sits
+    // behind every object.
     depthWrite: false,
     depthTest: false,
     blending: AdditiveBlending,
   })
 }
+
+/**
+ * The Milky Way's diffuse light: a disc of star clouds with dark dust lanes
+ * and a bright bulge towards the galactic centre. Brightness and colour follow
+ * the galaxy's total starlight as its stars die.
+ */
+export function createBandMaterial(noise: Data3DTexture) {
+  return new ShaderMaterial({
+    uniforms: {
+      uNoise: { value: noise },
+      uPole: { value: new Vector3() },
+      uU: { value: new Vector3() },
+      uV: { value: new Vector3() },
+      uCentreLon: { value: 0 },
+      uColor: { value: new Color() },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = position;
+        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp sampler3D;
+      uniform sampler3D uNoise;
+      uniform vec3 uPole;
+      uniform vec3 uU;
+      uniform vec3 uV;
+      uniform float uCentreLon;
+      uniform vec3 uColor;
+      varying vec3 vDir;
+      void main() {
+        vec3 d = normalize(vDir);
+        float lat = asin(clamp(dot(d, uPole), -1.0, 1.0));
+        float lon = atan(dot(d, uV), dot(d, uU));
+        float dl = atan(sin(lon - uCentreLon), cos(lon - uCentreLon));
+        float n1 = texture(uNoise, d * 0.9 + 0.13).r;
+        float n2 = texture(uNoise, d * 2.6 + 0.41).r;
+        float n3 = texture(uNoise, d * 7.0 + 0.77).r;
+        float toCentre = exp(-dl * dl / 1.4);
+        float width = (0.06 + 0.05 * toCentre) * (0.8 + 0.5 * n1);
+        float disc = exp(-pow(lat / width, 2.0));
+        float clouds = 0.25 + 1.6 * pow(0.55 * n1 + 0.45 * n2, 2.2);
+        float bulge = exp(-dl * dl / 0.12 - lat * lat / 0.018) * (0.7 + 0.6 * n2);
+        float light = disc * clouds * (0.45 + 0.55 * toCentre) + 1.6 * bulge;
+        // Dust: a lane along the middle plus ragged clouds.
+        float lane = exp(-pow((lat - 0.012 * (n1 - 0.5)) / (0.016 + 0.014 * toCentre), 2.0));
+        float dust = smoothstep(0.48, 0.68, 0.6 * n2 + 0.4 * n3) * exp(-pow(lat / 0.08, 2.0));
+        light *= 1.0 - 0.88 * clamp(lane * (0.4 + 0.8 * n3) + 0.7 * dust, 0.0, 1.0);
+        // Glowing hydrogen clouds along the disc.
+        float hii = smoothstep(0.8, 0.95, n3) * smoothstep(0.5, 0.8, n2) * disc * (1.0 - lane);
+        light += 0.02 * exp(-abs(lat) / 0.35);
+        vec3 col = uColor * light + vec3(1.0, 0.25, 0.35) * hii * 0.25 * length(uColor);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    side: BackSide,
+    depthWrite: false,
+    depthTest: false,
+    blending: AdditiveBlending,
+  })
+}
+
+const BAND_SPHERE = new SphereGeometry(100, 96, 48)
 
 /** The galactic plane for this seed: its pole and two directions in the plane. */
 export function galacticPlane(seed: number) {
@@ -96,9 +178,14 @@ export function galacticPlane(seed: number) {
   return { pole, u, v }
 }
 
-type SkyProps = { seed: number; material: ShaderMaterial; emberGain: (p: number) => number }
+type SkyProps = { seed: number; material: ShaderMaterial; band: ShaderMaterial; emberGain: (p: number) => number }
 
-export function Sky({ seed, material, emberGain }: SkyProps) {
+/** Brightness of the band's diffuse light today (scene exposure). */
+const BAND_LIGHT = 0.22
+// Colour of the remaining starlight, 3000-5800 K in 100 K steps.
+const STARLIGHT_RGB = Array.from({ length: 29 }, (_, i) => blackbodyRgb(3000 + i * 100))
+
+export function Sky({ seed, material, band, emberGain }: SkyProps) {
   const geometry = useMemo(() => {
     const rng = createRng(deriveSeed(seed, 'evaporates-sky'))
     rng.direction() // the pole, see galacticPlane
@@ -113,6 +200,7 @@ export function Sky({ seed, material, emberGain }: SkyProps) {
     const starEnds = new Float32Array(count)
     const remnantEnds = new Float32Array(count)
     const glows = new Float32Array(count)
+    const scatters = new Float32Array(count * 3)
 
     for (let i = 0; i < count; i++) {
       const isBand = i >= STARS && i < STARS + BAND
@@ -127,7 +215,7 @@ export function Sky({ seed, material, emberGain }: SkyProps) {
         // A dust lane dims the middle of the band.
         const dust = 1 - 0.75 * Math.exp(-((lat / 0.018) ** 2)) * (0.6 + 0.4 * bulge)
         const clouds = 0.55 + 0.45 * Math.sin(lon * 3 + cloudPhase) * Math.sin(lon * 7.3 - cloudPhase)
-        bandFlux = 0.014 * (1 + 2.5 * bulge) * clouds * dust * rng.range(0.4, 1.4)
+        bandFlux = 0.05 * (1 + 1.5 * bulge) * clouds * dust * rng.range(0.4, 1.4)
         const cl = Math.cos(lat)
         dir = [0, 1, 2].map((k) => cl * (Math.cos(lon) * u[k] + Math.sin(lon) * v[k]) + Math.sin(lat) * pole[k])
       } else if (rng.next() < 0.55) {
@@ -142,11 +230,15 @@ export function Sky({ seed, material, emberGain }: SkyProps) {
 
       let type = 3
       if (isStar) {
-        const T = sampleStellarTemperature(rng.next)
+        // Three in four stars are dim red dwarfs (2,600-3,400 K); they live
+        // longest, so the sky ends faint and red.
+        const redDwarf = rng.next() < (isBand ? 0.5 : 0.3)
+        const T = redDwarf ? rng.range(2600, 3400) : sampleStellarTemperature(rng.next)
         const rgb = blackbodyRgb(T)
-        const flux = isBand ? bandFlux : 0.06 + 2.2 * rng.next() ** 9
+        // Red dwarfs are shown brighter than true so the last stars still read.
+        const flux = (isBand ? bandFlux : 0.06 + 2.2 * rng.next() ** 9) * (redDwarf ? 3 : 1)
         colors.set([rgb[0] * flux, rgb[1] * flux, rgb[2] * flux], i * 3)
-        sizes[i] = isBand ? rng.range(5, 10) : 1.5 + Math.min(flux, 1.5) * 2.5
+        sizes[i] = isBand ? rng.range(1.2, 2.4) : 1.5 + Math.min(flux, 1.5) * 2.5
         // Main-sequence lifetime ~1e10 yr (T / 5772 K)^-11 (red dwarfs reach
         // ~1e13 yr), and each star is somewhere through its life today. Star
         // formation keeps the sky lit for a while; we cap the earliest
@@ -161,6 +253,7 @@ export function Sky({ seed, material, emberGain }: SkyProps) {
         starEnds[i] = 0
       }
       remnantEnds[i] = progressAtLog(remnantEndLog(type, rng.next()))
+      scatters.set(rng.direction(), i * 3)
       glows[i] = (type === 1 || type === 2 ? 1.4 : type === 0 ? 0.8 : 0.45) * rng.range(0.6, 1.2) * (isBand ? 0.22 : 1)
     }
 
@@ -171,19 +264,37 @@ export function Sky({ seed, material, emberGain }: SkyProps) {
     g.setAttribute('starEnd', new BufferAttribute(starEnds, 1))
     g.setAttribute('remnantEnd', new BufferAttribute(remnantEnds, 1))
     g.setAttribute('glow', new BufferAttribute(glows, 1))
+    g.setAttribute('scatter', new BufferAttribute(scatters, 3))
+    band.uniforms.uPole.value.set(...pole)
+    band.uniforms.uU.value.set(...u)
+    band.uniforms.uV.value.set(...v)
+    band.uniforms.uCentreLon.value = centreLon
     return g
-  }, [seed])
+  }, [seed, band])
 
   useEffect(() => () => geometry.dispose(), [geometry])
+  const bandMesh = useRef<Mesh>(null)
 
   useFrame((state) => {
     const p = getProgress()
     material.uniforms.uProgress.value = p
     material.uniforms.uEmberGain.value = emberGain(p)
     material.uniforms.uPixelRatio.value = state.viewport.dpr
+    material.uniforms.uDissolve.value = galaxyDissolved(logYearsAt(p))
+    const { light, colorK } = starlightAt(yearsAt(p))
+    const [r, g, b] = STARLIGHT_RGB[Math.min(28, Math.max(0, Math.round((colorK - 3000) / 100)))]
+    // Shown as an eye adapting to the dark would see it (light^0.3), so the
+    // last red dwarfs still read before the sky goes black.
+    band.uniforms.uColor.value.setRGB(r, g, b).multiplyScalar(BAND_LIGHT * light ** 0.3)
+    if (bandMesh.current) bandMesh.current.visible = light > 1e-3
   })
 
-  return <points geometry={geometry} material={material} frustumCulled={false} renderOrder={-1000} />
+  return (
+    <>
+      <mesh ref={bandMesh} geometry={BAND_SPHERE} material={band} frustumCulled={false} renderOrder={-1001} />
+      <points geometry={geometry} material={material} frustumCulled={false} renderOrder={-1000} />
+    </>
+  )
 }
 
 function cross(a: number[], b: number[]): [number, number, number] {

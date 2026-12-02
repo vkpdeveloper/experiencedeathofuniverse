@@ -17,6 +17,8 @@ const layerUniforms = (edge: EdgeUniforms, mirror: boolean) => ({
   uOpacity: { value: 1 },
   uViewportHeight: { value: 1000 },
   uModelScale: { value: 1 },
+  // Device pixels per CSS pixel: point and line sizes are set in CSS pixels.
+  uPixelRatio: { value: 1 },
   uTint: { value: mirror ? MIRROR_TINT.clone() : new Color(1, 1, 1) },
 })
 
@@ -37,6 +39,7 @@ export function createGalaxyStarMaterial(edge: EdgeUniforms, mirror: boolean) {
       uniform float uModelScale;
       uniform float uMinPixels;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       uniform vec3 uTint;
       varying vec3 vColor;
       varying float vDim;
@@ -56,9 +59,10 @@ export function createGalaxyStarMaterial(edge: EdgeUniforms, mirror: boolean) {
         vec4 mv = viewMatrix * vec4(shown, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = size * uModelScale * uSizeScale * shrink * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-9);
-        vDim = clamp(px / uMinPixels, 0.0, 1.0);
+        float minPx = uMinPixels * uPixelRatio;
+        vDim = clamp(px / minPx, 0.0, 1.0);
         vDim *= vDim;
-        gl_PointSize = clamp(px, uMinPixels, 48.0);
+        gl_PointSize = clamp(px, minPx, 48.0 * uPixelRatio);
         vColor = color * light * uTint;
         if (light <= 0.0 || mv.z > 0.0) { ${hide} gl_PointSize = 0.0; }
         #include <logdepthbuf_vertex>
@@ -88,7 +92,7 @@ export function createGalaxyStarMaterial(edge: EdgeUniforms, mirror: boolean) {
 /** Stars at infinity seen from inside our galaxy. Positions are unit directions. */
 export function createSkyMaterial(edge: EdgeUniforms, mirror: boolean) {
   return new ShaderMaterial({
-    uniforms: { ...layerUniforms(edge, mirror), uPixelRatio: { value: 1 } },
+    uniforms: layerUniforms(edge, mirror),
     vertexShader: /* glsl */ `
       #include <common>
       #include <logdepthbuf_pars_vertex>
@@ -173,6 +177,7 @@ export function createDeepFieldMaterial(edge: EdgeUniforms, atlas: Texture, mirr
       uniform float uViewportHeight;
       uniform float uWebRadius;
       uniform float uHideNear;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying float vLight;
       varying vec3 vWorld;
@@ -191,7 +196,7 @@ export function createDeepFieldMaterial(edge: EdgeUniforms, atlas: Texture, mirr
         vec4 mv = viewMatrix * vec4(shown, 1.0);
         float worldSize = gSize * uModelScale * uSizeScale * mag;
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-9);
-        float minPx = 1.6;
+        float minPx = 1.6 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         float grow = max(px, minPx) / max(px, 1e-9);
         vec2 corner = position.xy;
@@ -219,7 +224,10 @@ export function createDeepFieldMaterial(edge: EdgeUniforms, atlas: Texture, mirr
         vUv = (vec2(gx, ${ATLAS_GRID - 1}.0 - gy) + uv) / ${ATLAS_GRID}.0;
         float r = length(offset);
         float fade = (1.0 - smoothstep(uWebRadius * 0.75, uWebRadius, r)) * smoothstep(uHideNear, uHideNear * 2.0, r);
-        vLight = brightness * pow(flux, 0.4) * fade * light;
+        // A sprite only a few pixels across samples its texture off-centre and
+        // comes out darker than the galaxy's real total light; make up for it.
+        float small = mix(3.0, 1.0, smoothstep(2.0 * uPixelRatio, 10.0 * uPixelRatio, px));
+        vLight = brightness * pow(flux, 0.4) * fade * light * small;
         #include <logdepthbuf_vertex>
       }
     `,
@@ -238,7 +246,9 @@ export function createDeepFieldMaterial(edge: EdgeUniforms, atlas: Texture, mirr
         // Cut each galaxy pixel by pixel where the edge has deleted its space.
         if (uMirror < 0.5 && seeLayerPoint(vWorld) < 0.5) discard;
         vec3 col = texture2D(uAtlas, vUv).rgb;
-        gl_FragColor = vec4(col * uTint * vLight * uOpacity * 1.6, 1.0);
+        // 4x the engine backdrop's gain: unresolved galaxies cover a pixel or two,
+        // and here they are the main thing on screen.
+        gl_FragColor = vec4(col * uTint * vLight * uOpacity * 6.4, 1.0);
       }
     `,
     transparent: true,
@@ -261,6 +271,7 @@ export function createRingMaterial(edge: EdgeUniforms) {
       uK: { value: 0 },
       uRingR: { value: 0.12 },
       uExtent: { value: 7 },
+      uTime: { value: 0 },
       uColor: { value: new Color(0.5, 0.72, 1.0) },
     },
     vertexShader: /* glsl */ `
@@ -272,15 +283,25 @@ export function createRingMaterial(edge: EdgeUniforms) {
       uniform float uK;
       uniform float uRingR;
       uniform float uExtent;
+      uniform float uTime;
       varying float vLight;
       void main() {
         float s = dot(iPos, iPos) - uWR * uWR + 1.0;
         float slice = s > 1.0 ? sqrt(1.0 - 1.0 / s) : 0.0;
         float f = mix(1.0, slice, uK);
-        vec3 local = iPos + vec3(0.0, f * uRingR, 0.0) + position * f * uRingR;
+        // At this scale the circle's size jitters with quantum fluctuations.
+        // Drawn as a slow turn, a small breathing and a shimmer: illustrative,
+        // not a computed spectrum.
+        float h = fract(sin(dot(iPos.xz, vec2(12.9898, 78.233))) * 43758.5453);
+        f *= 1.0 + 0.07 * sin(uTime * (0.9 + 0.6 * h) + h * 40.0);
+        float turn = h * 6.2832 + 0.7 * sin(uTime * 0.35 + h * 17.0);
+        float ct = cos(turn), st = sin(turn);
+        vec3 hoop = vec3(position.x * ct + position.z * st, position.y, -position.x * st + position.z * ct);
+        vec3 local = iPos + vec3(0.0, f * uRingR, 0.0) + hoop * f * uRingR;
         vec3 w = (modelMatrix * vec4(local, 1.0)).xyz;
         float light = f > 0.003 ? seeLayerPoint(w) : 0.0;
         vLight = light * (1.0 - smoothstep(uExtent * 0.35, uExtent, length(iPos)));
+        vLight *= 0.7 + 0.3 * sin(uTime * 2.3 + h * 60.0);
         gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
         if (vLight <= 0.0) { ${hide} }
         #include <logdepthbuf_vertex>
@@ -330,13 +351,14 @@ export function createGridMaterial(edge: EdgeUniforms) {
       uniform float uExtent;
       uniform vec3 uColor;
       uniform float uOpacity;
+      uniform float uPixelRatio;
       varying vec3 vLocal;
       varying vec3 vWorld;
       void main() {
         #include <logdepthbuf_fragment>
         if (seeLayerPoint(vWorld) < 0.5) discard;
         vec2 g = vLocal.xy / uSpacing;
-        vec2 gd = abs(fract(g - 0.5) - 0.5) / fwidth(g);
+        vec2 gd = abs(fract(g - 0.5) - 0.5) / (fwidth(g) * uPixelRatio);
         float line = 1.0 - min(min(gd.x, gd.y), 1.0);
         float fade = 1.0 - smoothstep(uExtent * 0.35, uExtent, length(vLocal.xy));
         gl_FragColor = vec4(uColor * line * fade * uOpacity * 0.32, 1.0);
@@ -469,6 +491,11 @@ export function createEarthMaterial(edge: EdgeUniforms, mirror: boolean, toSun: 
         vec3 albedo = mix(vec3(0.02, 0.06, 0.16), vec3(0.17, 0.19, 0.1), land);
         albedo = mix(albedo, vec3(0.8), max(ice, cloud * 0.75));
         vec3 col = albedo * max(sunUp, 0.0) * uIntensity;
+        // City lights on the night side (a random speckle on land, not a map).
+        vec3 q = floor(p * 120.0);
+        float town = step(0.95, fract(sin(dot(q, vec3(12.9898, 78.233, 37.719))) * 43758.5453));
+        float night = 1.0 - smoothstep(-0.15, 0.05, sunUp);
+        col += vec3(1.0, 0.62, 0.28) * town * land * (1.0 - ice) * (1.0 - cloud * 0.8) * night * 0.6;
         // Thin blue atmosphere, brightest at the lit limb.
         col += vec3(0.22, 0.45, 1.0) * pow(1.0 - mu, 3.0) * smoothstep(-0.25, 0.4, sunUp) * 0.5;
         return col;
@@ -491,6 +518,8 @@ export function createEdgeSurfaceMaterial(edge: EdgeUniforms) {
       uSpacing: { value: 0.3 },
       uExtent: { value: 7 },
       uColor: { value: new Color(0.42, 0.58, 0.95) },
+      uRim: { value: 0 },
+      uRimColor: { value: new Color(0.5, 0.68, 1.0) },
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -512,6 +541,9 @@ export function createEdgeSurfaceMaterial(edge: EdgeUniforms) {
       uniform vec3 uColor;
       uniform vec3 uTint;
       uniform float uOpacity;
+      uniform float uPixelRatio;
+      uniform float uRim;
+      uniform vec3 uRimColor;
       varying vec3 vWorld;
       void main() {
         #include <logdepthbuf_fragment>
@@ -521,15 +553,23 @@ export function createEdgeSurfaceMaterial(edge: EdgeUniforms) {
         float cosI = -dot(d, m);
         if (cosI <= 0.0) discard;
         vec3 r = reflect(d, m);
-        float s = (uGridOrigin.y - vWorld.y) / r.y;
-        if (s <= 0.0) discard;
-        vec2 g = (vWorld.xz + r.xz * s - uGridOrigin.xz) / uGridScale;
-        vec2 gs = g / uSpacing;
-        vec2 gd = abs(fract(gs - 0.5) - 0.5) / fwidth(gs);
-        float line = 1.0 - min(min(gd.x, gd.y), 1.0);
-        float fade = 1.0 - smoothstep(uExtent * 0.35, uExtent, length(g));
-        vec3 col = uColor * line * fade * 0.32 * edgeReflectance(cosI) * uTint;
-        gl_FragColor = vec4(col * uOpacity, 1.0);
+        vec3 col = vec3(0.0);
+        float s = abs(r.y) > 1e-6 ? (uGridOrigin.y - vWorld.y) / r.y : -1.0;
+        if (s > 0.0 && uOpacity > 0.0) {
+          vec2 g = (vWorld.xz + r.xz * s - uGridOrigin.xz) / uGridScale;
+          vec2 gs = g / uSpacing;
+          vec2 gd = abs(fract(gs - 0.5) - 0.5) / (fwidth(gs) * uPixelRatio);
+          float line = 1.0 - min(min(gd.x, gd.y), 1.0);
+          float fade = 1.0 - smoothstep(uExtent * 0.35, uExtent, length(g));
+          col += uColor * line * fade * 0.32 * uOpacity;
+        }
+        // Near its rim a convex mirror shows the whole sky behind it squeezed
+        // into a thin ring. Points cannot be squeezed that small, so the ring
+        // is drawn as a smooth glow of average starlight (an exaggeration in
+        // brightness, true in shape). The rest of the disk shows only the
+        // reflected points, drawn by the other layers.
+        col += uRimColor * uRim * pow(1.0 - cosI, 3.0);
+        gl_FragColor = vec4(col * edgeReflectance(cosI) * uTint, 1.0);
       }
     `,
     transparent: true,

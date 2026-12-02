@@ -1,4 +1,4 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { SphereGeometry, type Group, type Points, type ShaderMaterial, type Mesh, type Texture } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
@@ -22,6 +22,9 @@ import { BRAIN, log10ScaleFactor, log10YearsAt, P, RECUR } from './physics'
 const thinking = (p: number) =>
   smoothstep(BRAIN.formed - 0.006, BRAIN.formed + 0.006, p) * (1 - smoothstep(BRAIN.thinkEnd - 0.012, BRAIN.thinkEnd + 0.006, p))
 
+/** From here on the camera holds still, so the homecoming glide lands exactly. */
+const HOLD_STILL = 0.9
+
 /** Echo brains replay the main brain's life 2.5 times faster. */
 const ECHO_RATE = 2.5
 
@@ -37,32 +40,39 @@ function buildWorld(seed: number, aspect: number) {
     fit * d * Math.cos(elev) * Math.sin(azimuth),
   ]
   const brainAzimuth = theta + 2
-  const today = at(theta, elevation, 0.04)
+  // Open close over the disc, then pull back to show the galaxies around it.
+  const today = at(theta, elevation, 0.02)
   const limits = { minDistance: 0.003, maxDistance: 400 }
   const shots: Shot[] = [
     { at: 0, target: [0, 0, 0], position: today, ...limits },
-    { at: P.fade, target: [0, 0, 0], position: at(theta + 0.5, elevation + 0.1, 0.058), ...limits },
-    { at: P.horizon, target: [0, 0, 0], position: at(theta + 1.1, 0.25, 0.1), ...limits },
-    { at: P.pairs, target: [0, 0, 0], position: at(theta + 1.4, 0.3, 0.05), ...limits },
-    { at: P.atoms, target: [0, 0, 0], position: at(theta + 1.7, 0.35, 0.036), ...limits },
+    { at: 0.03, target: [0, 0, 0], position: at(theta + 0.3, elevation + 0.05, 0.027), ...limits },
+    { at: P.fade, target: [0, 0, 0], position: at(theta + 0.5, elevation + 0.1, 0.025), ...limits },
+    { at: 0.15, target: [0, 0, 0], position: at(theta + 0.8, elevation, 0.06), ...limits },
+    { at: P.horizon, target: [0, 0, 0], position: at(theta + 1.1, 0.25, 0.06), ...limits },
+    { at: P.pairs, target: [0, 0, 0], position: at(theta + 1.4, 0.3, 0.03), ...limits },
+    { at: P.atoms, target: [0, 0, 0], position: at(theta + 1.7, 0.35, 0.03), ...limits },
     { at: P.brain, target: [0, 0, 0], position: at(brainAzimuth, 0.28, 0.034), ...limits },
-    { at: P.outnumber, target: [0, 0, 0], position: at(brainAzimuth + 0.3, 0.35, 0.13), ...limits },
-    { at: P.star, target: [0, 0, 0], position: at(brainAzimuth + 0.8, 0.2, 0.06), ...limits },
-    { at: P.recurrence, target: [0, 0, 0], position: at(theta - 0.6, elevation + 0.15, 0.065), ...limits },
+    { at: P.outnumber, target: [0, 0, 0], position: at(brainAzimuth + 0.3, 0.35, 0.06), ...limits },
+    { at: P.star, target: [0, 0, 0], position: at(brainAzimuth + 0.8, 0.2, 0.05), ...limits },
+    // Stand back to watch the scattered matter fall together, then move in.
+    { at: P.recurrence, target: [0, 0, 0], position: at(theta - 0.6, elevation + 0.15, 0.085), ...limits },
+    { at: 0.84, target: [0, 0, 0], position: at(theta - 0.4, elevation + 0.15, 0.024), ...limits },
     // Back to the exact opening view.
     { at: P.home, target: [0, 0, 0], position: today, ...limits },
   ]
 
-  const echoes = Array.from({ length: 8 }, (_, i) => {
+  const echoes = Array.from({ length: 12 }, (_, i) => {
     const material = createFluctuationMaterial()
     material.uniforms.uBase.value = BRAIN.start
-    material.uniforms.uStart.value = P.outnumber + 0.002 + i * 0.0095 + rng.range(0, 0.004)
+    material.uniforms.uStart.value = P.outnumber - 0.012 + i * 0.0068 + rng.range(0, 0.003)
     material.uniforms.uRate.value = ECHO_RATE
     const [dx, dy, dz] = rng.direction()
-    const r = rng.range(0.035, 0.1)
+    const r = rng.range(0.012, 0.032)
+    // A flat crowd on wide screens; a tall, narrow one on portrait screens.
+    const [side, up] = aspect < 1 ? [0.45, 1.1] : [1, 0.4]
     return {
       material,
-      position: [dx * r, dy * r * 0.6, dz * r] as [number, number, number],
+      position: [dx * r * side, dy * r * up, dz * r * side] as [number, number, number],
       rotation: [rng.range(-0.4, 0.4), rng.range(0, Math.PI * 2), rng.range(-0.3, 0.3)] as [number, number, number],
       scale: rng.range(0.7, 1.1),
     }
@@ -126,6 +136,7 @@ export function Scene() {
   const world = useMemo(() => buildWorld(sessionSeed, window.innerWidth / window.innerHeight), [])
   useEffect(() => () => disposeWorld(world), [world])
   useShots(world.shots)
+  const controls = useThree((s) => s.controls) as { autoRotateSpeed: number; enableDamping: boolean } | null
 
   const galaxyRef = useRef<Points>(null)
   const deepRef = useRef<Group>(null)
@@ -146,8 +157,18 @@ export function Scene() {
   useFrame((state) => {
     const p = getProgress()
     const time = state.clock.elapsedTime
+    // The camera drifts, except on the way home: the last view must match the
+    // first exactly, so the drift stops well before, and damping goes off so no
+    // leftover momentum nudges the camera after the glide lands.
+    if (controls) {
+      controls.autoRotateSpeed = p >= HOLD_STILL ? 0 : 0.25
+      controls.enableDamping = p < HOLD_STILL
+    }
     const viewport = state.size.height * state.viewport.dpr
-    for (const m of sizedMaterials) m.uniforms.uViewportHeight.value = viewport
+    for (const m of sizedMaterials) {
+      m.uniforms.uViewportHeight.value = viewport
+      m.uniforms.uPixelRatio.value = state.viewport.dpr
+    }
     for (const m of fluctuationMaterials) {
       m.uniforms.uProgress.value = p
       m.uniforms.uTime.value = time
@@ -161,23 +182,25 @@ export function Scene() {
       g.uLogYears.value = log10Years
       g.uScatter.value = 0
       // Like an eye adapting to the dark, exposure rises as the galaxy fades.
-      g.uGain.value = 1 + 5 * smoothstep(10, 11.5, log10Years)
+      g.uGain.value = 1 + 5 * smoothstep(9.5, 11.5, log10Years)
       g.uOpacity.value = 1
       const log10A = log10ScaleFactor(log10Years)
       setDeepField(world.deepField, log10A, 1)
       if (deep) deep.visible = log10A < 3
     } else {
-      const k = smoothstep(RECUR.start, RECUR.done, p)
+      // Matter starts gathering as the star disperses, so the galaxy takes shape early.
+      const k = smoothstep(RECUR.start - 0.01, 0.9, p)
       g.uLogYears.value = 0
       g.uScatter.value = 1 - k
-      g.uGain.value = 1
-      g.uOpacity.value = smoothstep(RECUR.start, RECUR.start + 0.03, p)
+      // Seen from further back, the gathering cloud shines brighter mid-collapse.
+      g.uGain.value = 1 + 3 * k * (1 - k)
+      g.uOpacity.value = smoothstep(RECUR.start - 0.025, RECUR.start + 0.01, p)
       // Distant galaxies stream back in from beyond the horizon.
       const back = smoothstep(RECUR.start + 0.015, RECUR.done, p)
       setDeepField(world.deepField, 3 * (1 - back), back)
       if (deep) deep.visible = p >= RECUR.start + 0.015
     }
-    if (galaxyRef.current) galaxyRef.current.visible = p < P.horizon || p >= RECUR.start
+    if (galaxyRef.current) galaxyRef.current.visible = p < P.horizon || p >= RECUR.start - 0.025
 
     // The brain turns slowly while it exists, and remembers a galaxy it never saw.
     const think = thinking(p)
@@ -202,11 +225,11 @@ export function Scene() {
     })
 
     // The horizon glow and its thermal flickers fill the void.
-    const voidness = smoothstep(0.12, 0.17, p) * (1 - smoothstep(0.84, RECUR.done, p))
+    const voidness = smoothstep(0.13, 0.18, p) * (1 - smoothstep(0.84, RECUR.done, p))
     world.horizonMaterial.uniforms.uOpacity.value = voidness
     world.horizonMaterial.uniforms.uTime.value = time
     if (horizonRef.current) horizonRef.current.visible = voidness > 0
-    world.flickerMaterial.uniforms.uOpacity.value = smoothstep(0.15, 0.19, p) * (1 - smoothstep(0.82, 0.9, p))
+    world.flickerMaterial.uniforms.uOpacity.value = smoothstep(0.16, 0.19, p) * (1 - smoothstep(0.82, 0.9, p))
     world.flickerMaterial.uniforms.uTime.value = time
   })
 

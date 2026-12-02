@@ -136,11 +136,14 @@ type CloudMaterialOptions = {
   trailBrightness?: number
   /** Optional GLSL that may rewrite `col` (vec3) using custom attributes. */
   colorChunk?: string
-  colorAttributes?: string
+  /** Optional GLSL that may rewrite `base` (vec3, the element's position before swelling or escape). */
+  positionChunk?: string
+  /** Declarations (attributes, functions) the chunks need. */
+  attributes?: string
 }
 
-/** Soft star-like points that swell and escape. Uniforms: escape + uOpacity, uSizeScale, uViewportHeight. */
-export function createEscapePointsMaterial({ fade = 0.25, minPixels = 1.2, colorChunk = '', colorAttributes = '' }: CloudMaterialOptions = {}) {
+/** Soft star-like points that swell and escape. Uniforms: escape + uOpacity, uSizeScale, uViewportHeight, uPixelRatio. */
+export function createEscapePointsMaterial({ fade = 0.25, minPixels = 1.2, colorChunk = '', positionChunk = '', attributes = '' }: CloudMaterialOptions = {}) {
   return new ShaderMaterial({
     uniforms: {
       ...escapeUniforms(),
@@ -148,6 +151,7 @@ export function createEscapePointsMaterial({ fade = 0.25, minPixels = 1.2, color
       uSizeScale: { value: 1 },
       uMinPixels: { value: minPixels },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
       uFade: { value: fade },
       uMix: { value: 0 },
     },
@@ -155,20 +159,25 @@ export function createEscapePointsMaterial({ fade = 0.25, minPixels = 1.2, color
       ${ESCAPE_GLSL}
       attribute float size;
       attribute vec3 color;
-      ${colorAttributes}
+      ${attributes}
       uniform float uSizeScale;
       uniform float uMinPixels;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       uniform float uFade;
       uniform float uMix;
       varying vec3 vColor;
       void main() {
-        vec4 mv = modelViewMatrix * vec4(position * headFactor(), 1.0);
+        vec3 base = position;
+        ${positionChunk}
+        vec4 mv = modelViewMatrix * vec4(base * headFactor(), 1.0);
         gl_Position = projectionMatrix * mv;
         #include <logdepthbuf_vertex>
         float px = size * uSizeScale * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        float dim = clamp(px / uMinPixels, 0.0, 1.0);
-        gl_PointSize = max(px, uMinPixels);
+        // uMinPixels is in CSS pixels, so a 3x phone screen looks like a 1x one.
+        float minPx = uMinPixels * uPixelRatio;
+        float dim = clamp(px / minPx, 0.0, 1.0);
+        gl_PointSize = max(px, minPx);
         vec3 col = color;
         ${colorChunk}
         vColor = col * dim * dim * exp(-uFade * escapedFolds());
@@ -195,7 +204,7 @@ export function createEscapePointsMaterial({ fade = 0.25, minPixels = 1.2, color
 }
 
 /** Thin threads from where each escaping element was a moment ago to where it is now. */
-export function createEscapeTrailsMaterial({ fade = 0.25, trailBrightness = 0.5, colorChunk = '', colorAttributes = '' }: CloudMaterialOptions = {}) {
+export function createEscapeTrailsMaterial({ fade = 0.25, trailBrightness = 0.5, colorChunk = '', positionChunk = '', attributes = '' }: CloudMaterialOptions = {}) {
   return new ShaderMaterial({
     uniforms: {
       ...escapeUniforms(),
@@ -208,14 +217,16 @@ export function createEscapeTrailsMaterial({ fade = 0.25, trailBrightness = 0.5,
       ${ESCAPE_GLSL}
       attribute vec3 color;
       attribute float aEnd;
-      ${colorAttributes}
+      ${attributes}
       uniform float uFade;
       uniform float uBrightness;
       uniform float uMix;
       varying vec3 vColor;
       void main() {
         float f = aEnd > 0.5 ? tailFactor() : headFactor();
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position * f, 1.0);
+        vec3 base = position;
+        ${positionChunk}
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(base * f, 1.0);
         #include <logdepthbuf_vertex>
         vec3 col = color;
         ${colorChunk}

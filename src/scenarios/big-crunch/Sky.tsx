@@ -19,8 +19,10 @@ export function createSkyMaterial() {
       uBrightness: { value: 0 },
       uSlope: { value: 0 },
       uRipple: { value: 0.1 },
+      uHue: { value: 1 },
       uZoom: { value: 0 },
       uFilaments: { value: 0 },
+      uFocus: { value: 0 },
       uIris: { value: 2 },
       uTime: { value: 0 },
       uResolution: { value: new Vector2(1, 1) },
@@ -39,8 +41,10 @@ export function createSkyMaterial() {
       uniform float uBrightness;
       uniform float uSlope;
       uniform float uRipple;
+      uniform float uHue;
       uniform float uZoom;
       uniform float uFilaments;
+      uniform float uFocus;
       uniform float uIris;
       uniform float uTime;
       uniform vec2 uResolution;
@@ -86,8 +90,21 @@ export function createSkyMaterial() {
         vec3 dir = normalize(vDir);
         if (uIris < 1.5) dir = normalize(mix(dir, uForward, (1.0 - uIris) * 0.85));
         float ripple = clamp(uRipple * plasma(dir), -0.6, 0.8);
-        float logT = uLogT + 0.4342945 * log(1.0 + ripple);
+        // uHue > 1 exaggerates how much the colour follows the ripples.
+        float logT = uLogT + 0.4342945 * log(1.0 + ripple) * uHue;
         vec3 col = blackbody(logT) * uBrightness * pow(1.0 + ripple, uSlope);
+
+        // Before the crush (artistic, the real collapse is the same everywhere):
+        // the glow streams in toward the point ahead, which brightens, so the
+        // last seconds have a centre and build into the final closing.
+        if (uFocus > 0.0) {
+          vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
+          float r = length(uv);
+          vec2 radial = uv / max(r, 1e-4);
+          float streak = 0.5 + 0.5 * snoise(vec3(radial * 6.0, log(r + 0.03) * 1.2 + uTime * 0.5));
+          float pull = mix(1.0, (0.45 + 1.1 * streak * streak) * (1.3 - 0.7 * smoothstep(0.1, 0.8, r)), uFocus);
+          col = col * pull + blackbody(uLogT + 0.3) * uBrightness * 1.4 * uFocus * exp(-r / 0.12);
+        }
 
         // The final crush: the sky is drawn in toward one point ahead, the
         // edges go dark and everything left shines from that point, then nothing.
@@ -125,11 +142,21 @@ export function Sky({ material }: { material: ShaderMaterial }) {
     [geometry, material],
   )
 
+  // Follow the camera at render time, after every frame callback (camera
+  // glides included) has moved it, so the camera never leaves the sphere.
+  useEffect(() => {
+    const m = mesh.current
+    if (!m) return
+    m.onBeforeRender = (_renderer, _scene, camera) => {
+      m.position.copy(camera.position)
+      m.updateMatrixWorld()
+      camera.getWorldDirection(material.uniforms.uForward.value)
+    }
+  }, [material])
+
   useFrame((state) => {
     const m = mesh.current
     if (!m) return
-    m.position.copy(state.camera.position)
-    state.camera.getWorldDirection(material.uniforms.uForward.value)
     // The sphere sits between the near plane and the scene; depth is ignored.
     m.scale.setScalar(state.camera.near * 50)
     material.uniforms.uResolution.value.set(

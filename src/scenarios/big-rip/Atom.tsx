@@ -9,6 +9,7 @@ import {
   BOHR,
   BOND_UNBIND,
   FERMI,
+  HBOND_UNBIND,
   HOH_ANGLE,
   NUCLEON_RADIUS,
   NUCLEUS_RADIUS,
@@ -53,9 +54,10 @@ const vertexShader = /* glsl */ `
     vec4 clipBefore = projectionMatrix * modelViewMatrix * vec4(pointAt(uLogDt + uLookback), 1.0);
     float px = size * uSizeScale * length(modelMatrix[0].xyz) * projectionMatrix[1][1] * uResolution.y * 0.5 / max(-mv.z, 1e-6);
     // Markers stay compact glows up close (the nuclei are far smaller than drawn).
-    px = min(px, uMaxPx);
-    float dim = clamp(px / uMinPx, 0.0, 1.0);
-    float spread = setStreak(gl_Position, clipBefore, max(px, uMinPx));
+    px = min(px, uMaxPx * uPixelRatio);
+    float minPx = uMinPx * uPixelRatio;
+    float dim = clamp(px / minPx, 0.0, 1.0);
+    float spread = setStreak(gl_Position, clipBefore, max(px, minPx));
     #include <logdepthbuf_vertex>
     // A torn cloud thins out as it spreads.
     float k = stretchOf(release - uLogDt);
@@ -162,7 +164,50 @@ function makeMolecule(seed: number) {
     cloud.color.push(...(heavy ? [5, 4.2, 3.4] : [3, 2.4, 1.9]))
     cloud.size.push(heavy ? 0.16 : 0.1)
   }
+  addNeighbours(cloud, rng, hydrogens)
   return toGeometry(cloud)
+}
+
+/**
+ * The liquid around it: ~1,300 neighbouring molecules within 40 Bohr (water
+ * has 33 molecules per nm³, nearest neighbours 2.8 Å apart). Each is drawn as
+ * three soft glows, its oxygen and two hydrogens. The hydrogen bonds holding
+ * them together go ~5e-14 s before the end, before any molecule breaks.
+ */
+function addNeighbours(cloud: Cloud, rng: Rng, hydrogens: number[][]) {
+  const spacing = 5.3
+  const centres: number[][] = []
+  let tries = 0
+  while (centres.length < 1300 && tries++ < 60_000) {
+    const [dx, dy, dz] = rng.direction()
+    const r = spacing + (40 - spacing) * Math.cbrt(rng.next())
+    const c = [dx * r, dy * r, dz * r]
+    if (centres.every((o) => Math.hypot(o[0] - c[0], o[1] - c[1], o[2] - c[2]) > spacing * 0.92)) centres.push(c)
+  }
+  const hbond = log10(HBOND_UNBIND)
+  const bond = log10(BOND_UNBIND)
+  for (const c of centres) {
+    // A random orientation: rotate the reference hydrogens about a random axis.
+    const k = rng.direction()
+    const a = rng.range(0, Math.PI * 2)
+    const turn = (v: number[]) => {
+      const dot = k[0] * v[0] + k[1] * v[1] + k[2] * v[2]
+      const cross = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]]
+      return v.map((x, i) => x * Math.cos(a) + cross[i] * Math.sin(a) + k[i] * dot * (1 - Math.cos(a)))
+    }
+    const parts = [
+      { offset: [0, 0, 0], color: ELECTRON.map((v) => v * 1.6), size: 2.6 },
+      ...hydrogens.map((h) => ({ offset: turn(h), color: ELECTRON.map((v) => v * 0.9), size: 1.7 })),
+    ]
+    for (const part of parts) {
+      cloud.anchor.push(...c)
+      cloud.anchorRelease.push(hbond)
+      cloud.position.push(...part.offset)
+      cloud.release.push(part.size > 2 ? -60 : bond)
+      cloud.color.push(...part.color)
+      cloud.size.push(part.size)
+    }
+  }
 }
 
 /** Oxygen-16: 8 protons and 8 neutrons packed in a ~3 fm ball, three quarks in each. */
@@ -248,7 +293,8 @@ export function Atom({ seed, redshift }: { seed: number; redshift: Texture }) {
     const m = molecule.current
     const n = nucleus.current
     if (!m || !n) return
-    const moleculeFade = viewBand(-13.2, -5, 1.2)
+    // Down to the nucleus scale, so the oxygen nucleus marker hands over to the nucleus itself.
+    const moleculeFade = viewBand(-13.8, -5, 1.2)
     m.visible = moleculeFade > 0 && frame.p > 0.77
     if (m.visible) {
       placeGroup(m, 3, BOHR, [materials.molecule])

@@ -2,7 +2,8 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { BufferAttribute, BufferGeometry, Euler, PlaneGeometry, SphereGeometry, Vector3, type Group, type Mesh, type Points } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
-import { smoothstep } from '../../engine/mapping'
+import { megaparsec } from '../../engine/physics/constants'
+import { invLerp, smoothstep } from '../../engine/mapping'
 import { deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
 import { getProgress } from '../../engine/timeline'
@@ -29,6 +30,7 @@ import {
 import {
   HOME_SCALE,
   layout,
+  neighbours,
   nucleation,
   outerWeb,
   P,
@@ -53,10 +55,30 @@ const EARTH_CAMERA: V3 = [0.032, 0.022, 0.074]
 const vec = (v: V3) => new Vector3(...v)
 const toV3 = (v: Vector3): V3 => [v.x, v.y, v.z]
 
+// While the bubble eats outward the camera keeps it the same size on screen,
+// so galaxies stream into the wall and nothing ever overfills the frame.
+const FOLLOW_FROM = 0.15
+const FOLLOW_TO = P.sweepEnd
+const FOLLOW_MIN = 0.022 // Mpc
+// Camera distance in bubble radii: from 4.5 down to 2.6, so the bubble slowly
+// swells on screen as it eats outward.
+const followRadii = (p: number) => 4.5 - 1.9 * smoothstep(0.17, FOLLOW_TO, p)
+
+/** Portrait screens are narrow, so every shot backs off a little there. */
+const portraitPullBack = (aspect: number, max = 1.6) => Math.min(Math.max(0.8 / aspect, 1), max)
+
+/**
+ * A shot that begins with a cut, not a glide (in either direction when
+ * scrubbing): the glide would spend seconds crossing empty space.
+ */
+type DirectedShot = Shot & { cut?: boolean; maxPullBack?: number }
+/** Slightly longer than useShots' glide, so the cut holds until it ends. */
+const CUT_HOLD_SECONDS = 2.4
+
 const VICTIM_CENTER = vec(layout.victimCenter)
 const NUCLEATION_OFFSET = vec(nucleation).sub(VICTIM_CENTER)
 
-function makeShots(aspect: number): Shot[] {
+function makeShots(aspect: number): DirectedShot[] {
   const n = vec(wallDirection)
   const up = new Vector3(0, 1, 0)
   const side = new Vector3().crossVectors(up, n)
@@ -73,36 +95,43 @@ function makeShots(aspect: number): Shot[] {
   // the edge of the true-vacuum region (72 to 87 degrees off it while the wall
   // closes from 30 to 1 million light-years) sweeps across the frame.
   const look = n.clone().multiplyScalar(Math.cos(1.36)).addScaledVector(side, Math.sin(1.36))
-  const homeGod = home.clone().addScaledVector(look, -0.058).addScaledVector(lift, 0.016)
+  const homeGod = home.clone().addScaledVector(look, -0.032).addScaledVector(lift, 0.01)
 
   const victimCam = victim
     .clone()
     .addScaledVector(victimNormal, 0.042)
     .addScaledVector(n, 0.018)
     .addScaledVector(side, 0.014)
-  // The bubble outgrows each framing, so the camera backs away in three steps.
-  const birth = nucl.clone().addScaledVector(side, 8).addScaledVector(lift, 3.5).addScaledVector(n, -4)
-  const growing = nucl.clone().addScaledVector(side, 80).addScaledVector(lift, 30).addScaledVector(n, -45)
-  const wideTarget = nucl.clone().multiplyScalar(0.45)
-  const wide = wideTarget.clone().addScaledVector(side, 330).addScaledVector(lift, 110)
-  const farTarget = nucl.clone().multiplyScalar(0.5)
-  const far = farTarget.clone().addScaledVector(side, 600).addScaledVector(lift, 220).addScaledVector(n, -200)
+  // Centred on the bubble, looking from the same side; from here on the
+  // camera backs away as it grows (see FOLLOW in the frame loop).
+  const follow = nucl.clone().add(victimCam.clone().sub(victim).normalize().multiplyScalar(FOLLOW_MIN))
+  // Far enough out that the whole 650 Mpc patch of cosmic web fits, so the
+  // bubble can be watched eating all of it.
+  const farTarget = nucl.clone().multiplyScalar(0.6)
+  const far = farTarget.clone().addScaledVector(side, 1250).addScaledVector(lift, 450).addScaledVector(n, -520)
+  const earthCam = vec(EARTH_CAMERA)
+  // The last second: closer, then closer still, sliding toward the dawn line.
+  const lastSecond = earthCam.clone().multiplyScalar(0.74).add(new Vector3(0.012, -0.004, 0))
+  const lastBreath = earthCam.clone().multiplyScalar(0.56).add(new Vector3(0.02, -0.008, 0))
 
-  const shots: Shot[] = [
-    { at: 0, target: HOME_CENTER, position: [HOME_CENTER[0] + 0.03, 0.02, 0.037], minDistance: 0.004, maxDistance: 80 },
-    { at: 0.07, target: toV3(victim), position: toV3(victimCam), minDistance: 0.003, maxDistance: 80 },
-    { at: 0.235, target: toV3(nucl), position: toV3(birth), minDistance: 0.5, maxDistance: 2500 },
-    { at: 0.262, target: toV3(nucl), position: toV3(growing), minDistance: 1, maxDistance: 2500 },
-    { at: 0.33, target: toV3(wideTarget), position: toV3(wide), minDistance: 1, maxDistance: 2500 },
-    { at: P.sweepEnd, target: HOME_CENTER, position: toV3(homeGod), minDistance: 0.004, maxDistance: 0.4 },
-    { at: P.earth, target: [0, 0, 0], position: EARTH_CAMERA, minDistance: EARTH_R * 1.3, maxDistance: 0.4 },
-    { at: 0.92, target: toV3(farTarget), position: toV3(far), minDistance: 5, maxDistance: 3000 },
+  const shots: DirectedShot[] = [
+    // Open close on our galaxy, filling the frame.
+    { at: 0, target: HOME_CENTER, position: [HOME_CENTER[0] + 0.012, 0.014, 0.017], minDistance: 0.004, maxDistance: 80 },
+    // A cut: a glide across 180 Mpc would show only empty space.
+    { at: 0.05, target: toV3(victim), position: toV3(victimCam), minDistance: 0.003, maxDistance: 80, cut: true },
+    { at: FOLLOW_FROM, target: toV3(nucl), position: toV3(follow), minDistance: 0.003, maxDistance: 4000 },
+    { at: P.sweepEnd, target: HOME_CENTER, position: toV3(homeGod), minDistance: 0.004, maxDistance: 0.4, cut: true },
+    // Back in close on our galaxy, which looks as it always has.
+    { at: P.seenStart, target: HOME_CENTER, position: [HOME_CENTER[0] - 0.014, 0.01, 0.016], minDistance: 0.004, maxDistance: 0.4 },
+    // Earth is round, so on a phone it can fill the width with less pull-back.
+    { at: P.earth, target: [0, 0, 0], position: EARTH_CAMERA, minDistance: EARTH_R * 1.3, maxDistance: 0.4, cut: true, maxPullBack: 1.3 },
+    { at: P.lastSecond, target: [0, 0, 0], position: toV3(lastSecond), minDistance: EARTH_R * 1.3, maxDistance: 0.4 },
+    { at: 0.81, target: [0, 0, 0], position: toV3(lastBreath), minDistance: EARTH_R * 1.3, maxDistance: 0.4 },
+    { at: P.arrive, target: toV3(farTarget), position: toV3(far), minDistance: 5, maxDistance: 4000, cut: true },
   ]
-  // Portrait screens are narrow, so pull every shot back to keep the subject in frame.
-  const k = Math.min(Math.max(1.15 / aspect, 1), 1.9)
   return shots.map((shot) => ({
     ...shot,
-    position: toV3(vec(shot.target).lerp(vec(shot.position), k)),
+    position: toV3(vec(shot.target).lerp(vec(shot.position), portraitPullBack(aspect, shot.maxPullBack))),
   }))
 }
 
@@ -129,9 +158,9 @@ export function Scene() {
   const markerMat = useMemo(() => createMarkerMaterial(), [])
   const point = useMemo(() => new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(3), 3)), [])
 
-  const home = useMemo(() => makeSpiralGalaxy({ seed: deriveSeed(sessionSeed, 'home'), stars: 70_000, scaleLength: HOME_SCALE, pitch: 12 }), [])
+  const home = useMemo(() => makeSpiralGalaxy({ seed: deriveSeed(sessionSeed, 'home'), stars: 110_000, scaleLength: HOME_SCALE, pitch: 12 }), [])
   const victim = useMemo(
-    () => makeSpiralGalaxy({ seed: deriveSeed(sessionSeed, 'victim'), stars: 45_000, scaleLength: VICTIM_SCALE, arms: 2, pitch: 16 }),
+    () => makeSpiralGalaxy({ seed: deriveSeed(sessionSeed, 'victim'), stars: 60_000, scaleLength: VICTIM_SCALE, arms: 2, pitch: 16 }),
     [],
   )
 
@@ -164,7 +193,11 @@ export function Scene() {
   const shots = useMemo(() => makeShots(aspect), [aspect])
   useShots(shots)
 
+  const controls = useThree((state) => state.controls) as { autoRotateSpeed: number; target: Vector3; update: () => void } | null
   const victimCenter = useMemo(() => new Vector3(), [])
+  const offset = useMemo(() => new Vector3(), [])
+  const cutState = useRef({ index: -1, hold: 0 })
+  const homeSpin = useRef<Group>(null)
   const cosmos = useRef<Group>(null)
   const victimGroup = useRef<Group>(null)
   const wall = useRef<Mesh>(null)
@@ -172,9 +205,25 @@ export function Scene() {
   const earthScene = useRef<Group>(null)
   const earth = useRef<Mesh>(null)
 
-  useFrame((state) => {
+  useFrame((state, dt) => {
     const p = getProgress()
     const s = vacuumState(p)
+
+    // Runs after useShots in the same frame, so it overrides long glides.
+    let index = 0
+    for (let i = 0; i < shots.length; i++) if (shots[i].at <= p) index = i
+    const shot = shots[index]
+    const last = cutState.current.index
+    if (index !== last) {
+      cutState.current.index = index
+      cutState.current.hold = last !== -1 && shots[Math.max(index, last)].cut ? CUT_HOLD_SECONDS : 0
+    }
+    if (controls && cutState.current.hold > 0) {
+      cutState.current.hold -= dt
+      state.camera.position.set(...shot.position)
+      controls.target.set(...shot.target)
+      controls.update() // re-aims the camera, which useShots pointed mid-glide
+    }
 
     // The host galaxy rides the Hubble flow; the bubble starts inside it.
     const victimPos = victimCenter.copy(VICTIM_CENTER).multiplyScalar(s.a)
@@ -182,30 +231,64 @@ export function Scene() {
     bubble.uBubbleRadius.value = s.radius * s.a
     bubble.uSeen.value = s.seen
     field.uniforms.uExpansion.value = s.a
+    const aspect = state.size.width / state.size.height
+    const target = controls?.target
+    if (target && p >= FOLLOW_FROM && p < FOLLOW_TO) {
+      const dist = Math.max(FOLLOW_MIN, followRadii(p) * bubble.uBubbleRadius.value) * portraitPullBack(aspect)
+      offset.subVectors(state.camera.position, target).setLength(dist)
+      state.camera.position.copy(target).add(offset)
+    }
+    // Galaxy sprites grow with camera distance (an exaggeration: real ones would
+    // be far below a pixel in the wide views), so the web reads as structure.
+    const camDist = target ? state.camera.position.distanceTo(target) : 1
+    field.uniforms.uSizeScale.value = Math.min(1.6 + camDist / 5, 30)
+    field.uniforms.uOpacity.value = 2.4 + 1.6 * smoothstep(15, 200, camDist)
+    field.uniforms.uFadeDistance.value = p >= P.arrive ? 3600 : 1600
+
+    // Our galaxy turns (hugely sped up: one real turn takes about 230 million years).
+    if (homeSpin.current) homeSpin.current.rotation.y = -p * 1.6
 
     victimGroup.current?.position.copy(victimPos)
     if (wall.current) {
       wall.current.position.copy(bubble.uBubbleCenter.value)
       wall.current.scale.setScalar(Math.max(bubble.uBubbleRadius.value, 1e-12))
       wall.current.visible = s.phase !== 'before' && s.seen < 1
+      wallMaterial.uniforms.uPhase.value = p * 260
+      // Near our galaxy (between the cuts at sweepEnd and the wall's arrival),
+      // where the wall spans half the frame, show mostly just its edge.
+      const near = p >= P.sweepEnd && p < P.arrive ? 1 : 0
+      wallMaterial.uniforms.uEdge.value = 0.7 - 0.2 * near
+      wallMaterial.uniforms.uEdgePower.value = 6 + 34 * near
+      wallMaterial.uniforms.uShell.value = 0.006 - 0.0048 * near
     }
 
+    // A guide for the eye while the bubble is still smaller than a pixel: it
+    // swells with log(radius), from 10^-34 m to about 1000 light-years.
     marker.current?.position.copy(bubble.uBubbleCenter.value)
-    markerMat.uniforms.uAlpha.value = smoothstep(P.nucleate, P.nucleate + 0.004, p) * (1 - smoothstep(0.175, 0.195, p))
+    const logR = Math.log10(Math.max(s.radius, 1e-60) * megaparsec)
+    markerMat.uniforms.uSize.value = 5 + 13 * invLerp(-34, 19, logR)
+    markerMat.uniforms.uAlpha.value = smoothstep(P.nucleate, P.nucleate + 0.003, p) * (1 - smoothstep(0.15, 0.165, p))
     markerMat.uniforms.uPixelRatio.value = state.viewport.dpr
 
     const inEarth = p >= P.earth && p < P.arrive
-    if (cosmos.current) cosmos.current.visible = !inEarth && !(p >= P.arrive && p < 0.92)
+    if (cosmos.current) cosmos.current.visible = !inEarth && !(p >= P.arrive && p < P.far)
     if (earthScene.current) earthScene.current.visible = inEarth
     if (earth.current) {
-      // The last day turns the Earth once (sidereal rotation is ignored).
-      const dayLeft = Math.min(s.untilArrival / 86_400, 1)
-      earth.current.rotation.y = 0.6 - dayLeft * Math.PI * 2
+      // A time-lapse spin that slows as the countdown's log clock slows, and
+      // stops for the last second (when the real Earth turns 0.004 degrees).
+      const u = invLerp(P.earth, P.lastSecond, p)
+      earth.current.rotation.y = -2.2 + 3.4 * (1 - (1 - u) ** 2)
     }
 
-    const dip = 1 - Math.abs(p - P.earth) / 0.01
-    const cut = p >= P.arrive ? 1 - smoothstep(P.far, P.far + 0.025, p) : 0
+    // A short black blink for the cut to Earth, and the hard cut at the wall.
+    const dip = 1 - Math.abs(p - P.earth) / 0.004
+    const cut = p >= P.arrive ? 1 - smoothstep(P.far, P.far + 0.008, p) : 0
     overlay.uniforms.uAlpha.value = Math.max(0, Math.min(1, Math.max(dip, cut)))
+
+    if (controls) {
+      // Faster drift in the last second and the far view, so neither is still.
+      controls.autoRotateSpeed = p >= P.lastSecond && p < P.arrive ? 0.7 : p >= P.arrive ? 0.45 : 0.3
+    }
   })
 
   const sunPos: V3 = toV3(sunDir.clone().multiplyScalar(AU_IN_EARTH_RADII * EARTH_R))
@@ -216,8 +299,11 @@ export function Scene() {
       <group ref={cosmos}>
         <DeepField galaxies={web} material={field} />
         <DeepField galaxies={outerWeb} material={field} />
+        <DeepField galaxies={neighbours} material={field} />
         <group position={HOME_CENTER}>
-          <StarCloudPoints cloud={home} material={homeStars} />
+          <group ref={homeSpin}>
+            <StarCloudPoints cloud={home} material={homeStars} />
+          </group>
         </group>
         <group ref={victimGroup} rotation={victimEuler}>
           <StarCloudPoints cloud={victim} material={victimStars} />

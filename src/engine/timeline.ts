@@ -39,3 +39,11 @@ export const useTimeline = create<TimelineState>((set, get) => ({
 
 /** Current progress, for use inside useFrame. */
 export const getProgress = () => useTimeline.getState().progress
+
+declare global {
+  interface Window {
+    /** Dev only: lets scripts/previews.mjs step the timeline frame by frame. */
+    __timeline?: typeof useTimeline
+  }
+}
+if (import.meta.env.DEV) window.__timeline = useTimeline

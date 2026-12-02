@@ -2,10 +2,9 @@
 // timeline progress, so the scene can be scrubbed anywhere. Numbers come from
 // docs/universe-deaths/01-heat-death.md unless a comment says otherwise.
 
-import { keyframes } from '../../engine/mapping'
+import { inverseKeyframes, keyframes } from '../../engine/mapping'
 import { planck2018 } from '../../engine/physics/constants'
 import { integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
-import { powerOfTen, superscript } from '../../engine/physics/format'
 
 // ---------------------------------------------------------------- the clock
 
@@ -28,9 +27,9 @@ export const clockPoints: [number, number][] = [
   [0.75, 40], // matter decayed
   [0.79, 68.8], // stellar black holes start to pop
   [0.86, 72.6], // last stellar black hole
-  [0.885, 96.0],
-  [0.925, 96.9], // central black hole evaporates
-  [0.965, 120],
+  [0.885, 94.5],
+  [0.93, 96.9], // central black hole evaporates (~0.925)
+  [0.985, 115],
   [1, 1000],
 ]
 export const logClock = keyframes(clockPoints)
@@ -65,25 +64,6 @@ export function log10ScaleFactor(years: number) {
   if (gyr <= EXPANSION_GYR) return Math.log10(history.aAt(gyr))
   const base = Math.log10(history.aAt(EXPANSION_GYR))
   return base + (gyr - EXPANSION_GYR) / HUBBLE_LAMBDA_GYR / Math.LN10
-}
-
-/** Same, from log10(years), for times too large for a double. */
-export function log10log10ScaleFactor(log10Years: number) {
-  // a ~ exp(t / t_Lambda): log10(log10 a) = log10(t) - log10(t_Lambda ln 10).
-  return log10Years - Math.log10(HUBBLE_LAMBDA_GYR * 1e9 * Math.LN10)
-}
-
-/**
- * de Sitter horizon temperature T = hbar H_Lambda / (2 pi k_B) ~ 2.2e-30 K
- * (Gibbons & Hawking 1977). The temperature floor of heat death.
- */
-export const DE_SITTER_K = 2.2e-30
-
-/** log10 of the temperature of empty space: the CMB until it drops below the horizon glow. */
-export function log10SpaceTemperature(log10Years: number) {
-  if (log10Years > 15) return Math.log10(DE_SITTER_K)
-  const cmb = Math.log10(planck2018.tCmb) - log10ScaleFactor(10 ** log10Years)
-  return Math.max(cmb, Math.log10(DE_SITTER_K))
 }
 
 // ---------------------------------------------------------------- the Local Group
@@ -195,14 +175,6 @@ export const EJECT_ETA: [number, number] = [17.3, 20.3] // Adams & Laughlin: eta
 export const SINK_ETA: [number, number] = [24, 30.5] // GW orbital decay eta ~24, swallowed eta ~30
 export const EJECT_FRACTION = 0.9 // 90-99% ejected, 1-10% end in the central black hole
 
-/** Dead stars still bound to the galaxy. */
-export function deadStarsBound(eta: number) {
-  const ejected = EJECT_FRACTION * smoothLinear(EJECT_ETA, eta)
-  const sunk = (1 - EJECT_FRACTION) * smoothLinear(SINK_ETA, eta)
-  return STARS_TODAY * (1 - ejected - sunk)
-}
-const smoothLinear = ([a, b]: [number, number], x: number) => Math.min(1, Math.max(0, (x - a) / (b - a)))
-
 /** Proton lifetime, Adams & Laughlin's fiducial 1e37 yr (Super-K floor 2.4e34 yr). */
 export const PROTON_LIFETIME_LOG = 37
 
@@ -227,27 +199,12 @@ export const log10EvaporationYears = (solarMasses: number) => Math.log10(1.1e67)
 export const CENTRAL_BH_MASS = 8e9
 export const CENTRAL_BH_ETA = log10EvaporationYears(CENTRAL_BH_MASS) // ~96.8
 
+/** Progress at which the central black hole finishes evaporating: the last light. */
+export const FLASH_PROGRESS = inverseKeyframes(clockPoints)(CENTRAL_BH_ETA)
+
 /** Hawking temperature 6.17e-8 K x (Msun / M). Mass shrinks as (1 - t/tau)^(1/3). */
 export function centralBlackHole(eta: number) {
   const left = eta >= CENTRAL_BH_ETA ? 0 : Math.max(1 - 10 ** (eta - CENTRAL_BH_ETA), 0)
   const mass = CENTRAL_BH_MASS * Math.cbrt(left)
   return { mass, temperature: mass > 0 ? 6.17e-8 / mass : Infinity }
-}
-
-// ---------------------------------------------------------------- formatting
-
-/** "1.2 trillion" style counts. */
-export function formatCount(n: number) {
-  if (n < 1) return 'none'
-  const scales: [number, string][] = [[1e12, 'trillion'], [1e9, 'billion'], [1e6, 'million']]
-  for (const [size, word] of scales) if (n >= size) return `${Number((n / size).toPrecision(2))} ${word}`
-  return Math.round(n).toLocaleString('en-US')
-}
-
-/** Scale factor from its log10, up to 10^(10^1000). */
-export function formatScale(log10a: number, log10log10a: number) {
-  if (log10a < 3) return `${Number((10 ** log10a).toPrecision(3)).toLocaleString('en-US')}× today`
-  if (log10a < 300) return `${powerOfTen(10 ** log10a)}× today`
-  if (log10log10a < 6) return `10${superscript(Math.round(log10a))}× today`
-  return `10^(10${superscript(Math.round(log10log10a))})× today`
 }

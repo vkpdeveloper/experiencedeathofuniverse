@@ -33,7 +33,7 @@ export const FOAM_OUT = 0.5
 
 type Bubble = { center: [number, number, number]; radius: number; birth: number; tint: [number, number, number] }
 
-function makeBubbles(seed: number) {
+export function makeBubbles(seed: number) {
   const rng = createRng(deriveSeed(seed, 'end-of-time-foam'))
   const tints: [number, number, number][] = [
     [0.6, 0.72, 1],
@@ -120,7 +120,7 @@ function createShellMaterial() {
         float side = cutSide(vView);
         if (side > 0.0) discard;
         float facing = abs(dot(normalize(vNormalView), normalize(-vView)));
-        float rim = pow(1.0 - facing, 3.5);
+        float rim = pow(max(1.0 - facing, 0.0), 3.5);
         // Farther bubbles fade into the haze, which gives the foam depth.
         float depth = 1.0 - 0.75 * smoothstep(1.5e6, 7e6, length(vView));
         vec3 col = vTint * (0.008 + 0.32 * rim) * depth;

@@ -8,9 +8,13 @@ import { sessionSeed } from '../../engine/route'
 // Rosenhaus 2010, arXiv:1009.4698). Everything here is a pure function of
 // timeline progress p (0..1) and the session seed.
 
-export const DURATION_SECONDS = 105
+export const DURATION_SECONDS = 100
 /** Progress at which time ends. Nothing moves after this. */
 export const FREEZE = 0.735
+/** The edge of spacetime appears, sweeps through the frozen scene... */
+export const EDGE_IN = 0.765
+/** ...and reaches the viewer: nothing is left. */
+export const GONE = 0.975
 
 // ---------------------------------------------------------------------------
 // When time ends: the causal-patch distribution (BFLR section 4.1).

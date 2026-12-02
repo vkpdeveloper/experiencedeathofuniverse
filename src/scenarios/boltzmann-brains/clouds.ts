@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed, type Rng } from '../../engine/random'
 import { makeSpiralGalaxy } from '../../engine/universe/makeGalaxy'
-import { BRAIN, P } from './physics'
+import { BRAIN, log10EvaporationYears, P, progressAtLog10Years } from './physics'
 
 type Vec3 = [number, number, number]
 type Times = [number, number, number, number]
@@ -108,7 +108,7 @@ export function makeHomeGalaxy(seed: number) {
     }
     seeds[i] = rng.next()
     const [dx, dy, dz] = rng.direction()
-    const r = 0.03 + 0.22 * rng.next() ** 0.7
+    const r = 0.008 + 0.032 * rng.next() ** 0.7
     scatter.set([dx * r, dy * r * 0.6, dz * r], o)
   }
 
@@ -129,6 +129,32 @@ function electronCloud(rng: Rng, a0: number) {
 }
 
 /**
+ * When the leftover black holes finish evaporating (timeline progress), in
+ * order of mass: stellar ones first, then rarer heavy ones, and last the
+ * galaxy's central hole (~4e6 Msun, like Sgr A*). Shared with the sound.
+ */
+export function blackHoleFlashes(seed: number) {
+  const rng = createRng(deriveSeed(seed, 'bb-holes'))
+  const masses = [
+    ...Array.from({ length: 12 }, () => 10 ** rng.range(0.5, 1.6)),
+    ...Array.from({ length: 5 }, () => 10 ** rng.range(2, 4.5)),
+  ]
+  return {
+    holes: masses.map((m) => progressAtLog10Years(log10EvaporationYears(m))).sort((a, b) => a - b),
+    last: progressAtLog10Years(log10EvaporationYears(4.3e6)),
+  }
+}
+
+/** When each electron-positron pair appears and annihilates. Shared with the sound. */
+export function pairTimes(seed: number) {
+  const rng = createRng(deriveSeed(seed, 'bb-pairs'))
+  const starts: number[] = []
+  for (let t = P.pairs - 0.004; t < P.atoms; t += rng.range(0.0035, 0.006)) starts.push(t)
+  for (let i = 0; i < 30; i++) starts.push(rng.range(P.atoms, P.recurrence - 0.015))
+  return starts.sort((a, b) => a - b).map((start) => ({ start, end: start + rng.range(0.006, 0.01) }))
+}
+
+/**
  * Small fluctuations: electron-positron pairs that blink in and annihilate,
  * then atoms, molecules and a dust grain, plus the last black hole's final
  * flash at the end of heat death.
@@ -139,29 +165,42 @@ export function makeSmallFluctuations(seed: number) {
   const electron = tint(14000, 1.6)
   const positron = tint(3600, 1.6)
 
-  // The last black hole evaporates in a burst; at the end it is hotter than 1e9 K.
-  cloud.add([0, 0, 0], tint(1e9, 5), 0.003, [0, 0, 0], [0, 0, 0], [0.181, 0.1855, 0.186, 0.1905], 0.5)
+  // Black holes in the scattered remains each end in a burst hotter than 1e9 K.
+  const { holes, last } = blackHoleFlashes(seed)
+  for (const t of holes) {
+    cloud.add(randomVector(rng, 0.008, 0.05), tint(1e9, 3), 0.0016, [0, 0, 0], [0, 0, 0], [t - 0.0025, t - 0.0002, t, t + 0.003], rng.next())
+  }
+  cloud.add([0, 0, 0], tint(1e9, 5), 0.003, [0, 0, 0], [0, 0, 0], [last - 0.005, last - 0.0004, last, last + 0.0045], 0.5)
+  // Its last light: a shell of radiation racing outward into the empty horizon.
+  for (let i = 0; i < 2500; i++) {
+    const out = scale3(rng.direction(), rng.range(0.045, 0.055))
+    cloud.add([0, 0, 0], tint(rng.range(8000, 30000), 0.35), 0.0005, [0, 0, 0], out, [last - 0.0004, last, last + 0.0004, last + rng.range(0.04, 0.05)], rng.next())
+  }
 
-  const pairStarts: number[] = []
-  for (let i = 0; i < 20; i++) pairStarts.push(P.pairs + 0.003 + (i + rng.next() * 0.8) * 0.0055)
-  for (let i = 0; i < 26; i++) pairStarts.push(rng.range(P.atoms, P.recurrence - 0.015))
-  for (const t0 of pairStarts) {
+  // Pairs blink out of the bath, fall back together and annihilate into two
+  // gamma rays flying apart. Shown thousands of times larger than life.
+  for (const { start: t0, end } of pairTimes(seed)) {
     const busy = t0 >= P.atoms
-    const center = randomVector(rng, busy ? 0.02 : 0, busy ? 0.055 : 0.022)
+    const center = randomVector(rng, busy ? 0.015 : 0, busy ? 0.05 : 0.011)
     const axis = rng.direction()
-    const sep = rng.range(0.0015, 0.0045)
-    const dur = rng.range(0.006, 0.011)
+    const sep = rng.range(0.003, 0.0065)
+    const dur = end - t0
     const times: Times = [t0, t0 + dur * 0.35, t0 + dur * 0.55, t0 + dur]
     for (const side of [1, -1]) {
       for (let k = 0; k < 6; k++) {
         const offset = scale3(axis, side * sep)
         const head = k === 0
         const color = scale3(side > 0 ? electron : positron, head ? 1 : 0.35 * (1 - k / 6))
-        cloud.add(add3(center, offset), color, head ? 0.0005 : 0.0003, scale3(offset, -1), scale3(offset, -1), shift(times, k * dur * 0.035), rng.next())
+        cloud.add(add3(center, offset), color, head ? 0.0014 : 0.0007, scale3(offset, -1), scale3(offset, -1), shift(times, k * dur * 0.035), rng.next())
       }
     }
     // Annihilation: the pair meets and vanishes in a brief flash.
-    cloud.add(center, tint(9000, 2.2), 0.0014, [0, 0, 0], [0, 0, 0], [t0 + dur * 0.9, t0 + dur, t0 + dur, t0 + dur * 1.15], rng.next())
+    cloud.add(center, tint(9000, 2.2), 0.003, [0, 0, 0], [0, 0, 0], [end - dur * 0.1, end, end, end + dur * 0.15], rng.next())
+    const gamma = scale3(rng.direction(), 0.03)
+    for (const side of [1, -1]) {
+      const path = scale3(gamma, side)
+      cloud.add(add3(center, path), tint(30000, 1.6), 0.0006, scale3(path, -1), [0, 0, 0], [end - 0.0003, end + 0.005, end + 0.005, end + 0.0065], rng.next())
+    }
   }
 
   const a0 = 0.0007
@@ -205,7 +244,7 @@ export function makeSmallFluctuations(seed: number) {
   // A dust grain: a lumpy clump of many atoms.
   const grain = add3(spot(), [0, 0.002, 0])
   const lumps = Array.from({ length: 7 }, () => randomVector(rng, 0, 0.0018))
-  const dustTimes: Times = [0.47, 0.487, 0.502, 0.518]
+  const dustTimes: Times = [0.47, 0.487, 0.505, 0.526]
   for (let i = 0; i < 2600; i++) {
     const lump = rng.pick(lumps)
     const p = add3(add3(grain, lump), randomVector(rng, 0, 0.0011 * rng.next() ** 0.5))
@@ -231,7 +270,7 @@ export function makeBrain(seed: number) {
     return [t0[0] + early * 0.014, t0[1] - (1 - early) * 0.006, t0[2] + late * 0.01, t0[3] - (1 - late) * 0.008]
   }
   const push = (p: Vec3, brightness: number, size: number, normal?: Vec3) =>
-    cloud.add(p, scale3(ghost, brightness), size, randomVector(rng, 0.008, 0.03), randomVector(rng, 0.012, 0.045), timesFor(), rng.next(), normal)
+    cloud.add(p, scale3(ghost, brightness), size, randomVector(rng, 0.005, 0.018), randomVector(rng, 0.012, 0.045), timesFor(), rng.next(), normal)
   // Ellipsoid surface normal for a point (a dx, b dy, c dz) is along (dx / a, dy / b, dz / c).
   const ellipsoidNormal = (dx: number, dy: number, dz: number, a: number, b: number, c: number): Vec3 => {
     const n: Vec3 = [dx / a, dy / b, dz / c]
@@ -287,18 +326,24 @@ export function makeBrain(seed: number) {
 export function makeStar(seed: number) {
   const rng = createRng(deriveSeed(seed, 'bb-star'))
   const cloud = cloudBuilder()
-  const times: Times = [P.star + 0.004, 0.738, 0.765, 0.792]
+  const times: Times = [P.star - 0.006, 0.738, 0.77, 0.798]
   for (let i = 0; i < 12000; i++) {
     // Denser toward the centre, so the disc is brighter in the middle (limb darkening).
-    const r = 0.006 * Math.sqrt(rng.next())
+    const r = 0.005 * Math.sqrt(rng.next())
     const p = randomVector(rng, r, r)
-    cloud.add(p, tint(5772, 0.035), 0.0009, randomVector(rng, 0.02, 0.07), randomVector(rng, 0.03, 0.08), shift(times, rng.range(-0.004, 0.004)), rng.next())
+    cloud.add(p, tint(5772, 0.05), 0.0008, randomVector(rng, 0.02, 0.07), randomVector(rng, 0.03, 0.08), shift(times, rng.range(-0.004, 0.004)), rng.next())
+  }
+  // Its glow switches on once the gas is dense enough to fuse.
+  const glow: Times = [times[1] - 0.006, times[1], times[2], times[2] + 0.008]
+  cloud.add([0, 0, 0], tint(5772, 0.5), 0.018, [0, 0, 0], [0, 0, 0], glow, 0.5)
+  for (let i = 0; i < 40; i++) {
+    cloud.add(randomVector(rng, 0, 0.003), tint(5772, 0.12), 0.004, [0, 0, 0], randomVector(rng, 0.01, 0.03), shift(glow, rng.range(0, 0.002)), rng.next())
   }
   return cloud.build()
 }
 
 /** The thermal bath: points that blink briefly at random. */
-export function makeFlickerField(seed: number, count = 7000) {
+export function makeFlickerField(seed: number, count = 9000) {
   const rng = createRng(deriveSeed(seed, 'bb-flicker'))
   const positions = new Float32Array(count * 3)
   const colors = new Float32Array(count * 3)
@@ -307,7 +352,7 @@ export function makeFlickerField(seed: number, count = 7000) {
   for (let i = 0; i < count; i++) {
     const r = 0.3 * Math.cbrt(rng.next())
     positions.set(randomVector(rng, r, r), i * 3)
-    colors.set(tint(rng.range(5000, 20000), rng.range(0.35, 0.9)), i * 3)
+    colors.set(tint(rng.range(5000, 20000), rng.range(0.5, 1.4)), i * 3)
     sizes[i] = rng.range(0.00015, 0.0004)
     seeds[i] = rng.next()
   }

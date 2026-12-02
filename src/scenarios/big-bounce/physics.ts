@@ -282,6 +282,3 @@ export function timeAt(p: number) {
   if (p < 0.515) return (planckTime * (p - BOUNCE_END)) / (0.515 - BOUNCE_END)
   return 10 ** afterBounce(p)
 }
-
-/** Diameter of today's visible universe: 2 x 46.5 billion light-years. */
-export const visibleUniverseDiameter = 8.8e26 // m

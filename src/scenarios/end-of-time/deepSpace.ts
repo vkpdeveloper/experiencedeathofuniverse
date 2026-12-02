@@ -17,6 +17,8 @@ export function createDeepSpaceMaterial(seed: number) {
       uSizeScale: { value: 1000 },
       uFadeDistance: { value: 320_000 },
       uViewportHeight: { value: 1000 },
+      // Kept in sync by DeepField; minimum sizes are in CSS pixels.
+      uPixelRatio: { value: 1 },
       uAtlas: { value: createGalaxyAtlas(seed) },
     },
     vertexShader: /* glsl */ `
@@ -31,6 +33,7 @@ export function createDeepSpaceMaterial(seed: number) {
       uniform float uSizeScale;
       uniform float uFadeDistance;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying float vLight;
       void main() {
@@ -39,7 +42,7 @@ export function createDeepSpaceMaterial(seed: number) {
         float dist = length(mv.xyz);
         float worldSize = gSize * uSizeScale;
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
-        float minPx = 1.6;
+        float minPx = 1.6 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vec2 corner = position.xy;

@@ -49,6 +49,7 @@ export function createGalaxyMaterial(seed: number, galaxies: GalaxyInstances) {
       uSizeScale: { value: 1 },
       uFadeDistance: { value: 320 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       attribute vec3 offset;
@@ -62,6 +63,7 @@ export function createGalaxyMaterial(seed: number, galaxies: GalaxyInstances) {
       uniform float uSizeScale;
       uniform float uFadeDistance;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying vec3 vLight;
       void main() {
@@ -72,7 +74,7 @@ export function createGalaxyMaterial(seed: number, galaxies: GalaxyInstances) {
         float dist = length(mv.xyz);
         float worldSize = gSize * uSizeScale;
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        float minPx = 1.6;
+        float minPx = 1.6 * uPixelRatio; // CSS pixels
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vec2 corner = position.xy;

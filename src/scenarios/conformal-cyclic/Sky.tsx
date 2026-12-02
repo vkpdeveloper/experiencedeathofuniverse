@@ -1,13 +1,15 @@
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
-import { Color, DoubleSide, ShaderMaterial, SphereGeometry, Vector4, type Mesh } from 'three'
-import { MAX_RINGS, MAX_SPOTS, ringFamilies, skySpots } from './catalog'
+import { Color, DoubleSide, ShaderMaterial, SphereGeometry, Vector3, Vector4, type Mesh } from 'three'
+import { lastSpotDir, MAX_RINGS, MAX_SPOTS, ringFamilies, skySpots } from './catalog'
 import { frame } from './director'
 
 // The sky at infinity: first the faint glow of an empty, light-only universe,
 // then the same glow re-measured until it is the next aeon's Big Bang, then
 // that aeon's own background light cooling to an orange glow, with our black
-// holes printed on it as warm spots (Hawking points) and rings.
+// holes printed on it as warm spots (Hawking points) and rings. At the end the
+// new aeon reaches its own "today", and its 2.7 K sky is shown the way Planck
+// maps ours: in false colour, red warm and blue cool.
 
 const rings = ringFamilies.flatMap((f) => f.radii.map((r) => ({ dir: f.dir, radius: r }))).slice(0, MAX_RINGS)
 
@@ -79,6 +81,10 @@ function createMaterial() {
       uImprint: { value: 0 },
       uTime: { value: 0 },
       uZoom: { value: 2.4 },
+      uDrift: { value: 0 },
+      uMicro: { value: 0 },
+      uMagnify: { value: 1 },
+      uFocus: { value: new Vector3(...lastSpotDir) },
       uSpots: { value: spots },
       uSpotStrength: { value: spotStrength },
       uSpotCount: { value: skySpots.length },
@@ -104,16 +110,38 @@ function createMaterial() {
       uniform float uImprint;
       uniform float uTime;
       uniform float uZoom;
+      uniform float uDrift;
+      uniform float uMicro;
+      uniform float uMagnify;
+      uniform vec3 uFocus;
       uniform vec4 uSpots[${MAX_SPOTS}];
       uniform float uSpotStrength[${MAX_SPOTS}];
       uniform int uSpotCount;
       uniform vec4 uRings[${MAX_RINGS}];
       uniform int uRingCount;
       varying vec3 vDir;
+      // Planck's map colours: cold dark blue through cream to warm red.
+      vec3 planck(float t) {
+        t = clamp(t, 0.0, 1.0);
+        vec3 c = mix(vec3(0.0, 0.03, 0.3), vec3(0.08, 0.42, 0.95), smoothstep(0.0, 0.3, t));
+        c = mix(c, vec3(0.95, 0.9, 0.78), smoothstep(0.3, 0.52, t));
+        c = mix(c, vec3(1.0, 0.5, 0.08), smoothstep(0.52, 0.75, t));
+        return mix(c, vec3(0.7, 0.04, 0.02), smoothstep(0.75, 1.0, t));
+      }
       void main() {
         vec3 d = normalize(vDir);
-        // Degree-scale lumps, like the real background glow.
-        float fine = snoise(d * 7.0) * 0.45 + snoise(d * 19.0) * 0.33 + snoise(d * 48.0) * 0.22;
+        // Final push-in: magnify the sky around the last Hawking point.
+        float c0 = clamp(dot(d, uFocus), -1.0, 1.0);
+        vec3 side = d - uFocus * c0;
+        float sl = length(side);
+        if (uMagnify > 1.0 && sl > 1e-5) {
+          float th = acos(c0) / uMagnify;
+          d = uFocus * cos(th) + side / sl * sin(th);
+        }
+        // Degree-scale lumps, like the real background glow. The pattern drifts
+        // slowly with progress, as the sphere we see it on moves outward.
+        vec3 dd = d + uDrift * vec3(0.9, 0.3, 0.6);
+        float fine = snoise(dd * 7.0) * 0.45 + snoise(dd * 19.0 - uDrift) * 0.33 + snoise(dd * 48.0) * 0.22;
         // The opaque young fireball boils (decorative clock-time motion). Its
         // texture swells toward the crossover and shrinks as the new aeon grows.
         vec3 q = d * uZoom + vec3(0.0, uTime * 0.025, 0.0);
@@ -138,12 +166,13 @@ function createMaterial() {
         }
 
         // Hotter patches are brighter and whiter, colder ones dimmer and redder.
-        float m = mix(max(0.0, 1.0 + uMottle * fine), 0.32 + 1.45 * pow(plasma, 2.2), uTurbulence);
+        float m = mix(max(0.0, 1.0 + uMottle * fine), 0.3 + 1.55 * pow(plasma, 2.4), uTurbulence);
         vec3 base = n > 0.0 ? mix(uColor, uWarm, n * 0.6) : mix(uColor, uCool, min(1.0, -n * 0.9));
         base = mix(base, mix(uCool, uColor, smoothstep(0.2, 0.75, plasma)), uTurbulence);
         float warm = clamp(spot * uImprint, 0.0, 1.0);
         vec3 col = mix(base * m, uWarm * (1.0 + 0.6 * uMottle + 0.25), warm) + uWarm * ring * uImprint * 0.2;
-        gl_FragColor = vec4(col * uIntensity, 1.0);
+        float t = 0.5 + 0.42 * fine + 0.38 * spot * uImprint + 0.12 * ring * uImprint;
+        gl_FragColor = vec4(mix(col * uIntensity, planck(t) * 0.36, uMicro), 1.0);
       }
     `,
     depthWrite: false,
@@ -175,7 +204,10 @@ export function Sky() {
     u.uImprint.value = frame.imprint
     u.uTime.value = state.clock.elapsedTime
     u.uZoom.value = frame.zoom
-    if (mesh.current) mesh.current.visible = frame.skyIntensity > 1e-4
+    u.uDrift.value = frame.drift
+    u.uMicro.value = frame.micro
+    u.uMagnify.value = frame.magnify
+    if (mesh.current) mesh.current.visible = frame.skyIntensity > 1e-4 || frame.micro > 0
   })
 
   return <mesh ref={mesh} geometry={geometry} material={material} frustumCulled={false} renderOrder={-1000} />

@@ -82,6 +82,7 @@ export function buildLocalGroup(seed: number) {
       uOpacity: { value: 1 },
       uMinPixels: { value: 1.2 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       attribute vec3 merged;
@@ -94,6 +95,7 @@ export function buildLocalGroup(seed: number) {
       uniform float uMerge;
       uniform float uMinPixels;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec3 vColor;
       varying float vDim;
       void main() {
@@ -103,9 +105,11 @@ export function buildLocalGroup(seed: number) {
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z;
-        vDim = clamp(px / uMinPixels, 0.0, 1.0);
-        vDim *= vDim;
-        gl_PointSize = max(px, uMinPixels);
+        float minPx = uMinPixels * uPixelRatio; // CSS pixels
+        // Unresolved stars dim with their size, on a gentle curve so a whole
+        // galaxy seen from afar still glows.
+        vDim = pow(clamp(px / minPx, 0.0, 1.0), 0.8);
+        gl_PointSize = max(px, minPx);
         vColor = mix(color, oldColor, m);
       }
     `,
@@ -157,5 +161,5 @@ export function buildLocalGroup(seed: number) {
     material.dispose()
   }
 
-  return { geometry, material, update, dispose, direction, side }
+  return { geometry, material, update, dispose, direction, side, centre }
 }

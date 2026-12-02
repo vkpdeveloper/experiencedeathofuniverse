@@ -14,25 +14,34 @@ import { type Shot, useShots } from '../../engine/useShots'
 import { lookAt, type Look } from './model'
 import { type BraneUniforms, createBraneMaterial, createDotMaterial, createTintedStarMaterial } from './shaders'
 
-const BRANE_VIEW: Shot = { at: 0.205, target: [0, -10, 0], position: [236, 150, 318], minDistance: 20, maxDistance: 900 }
+// The 3D universes are drawn enlarged (in Mpc times these factors) so each
+// sits at the same screen scale as the branes. Camera glides between shots
+// then cover similar distances instead of flashing through empty space.
+const OLD_SCALE = 10_000
+const NEW_SCALE = 100
+const scaled = (k: number, [x, y, z]: [number, number, number]): [number, number, number] => [x * k, y * k, z * k]
+
+const BRANE_VIEW: Shot = { at: 0.2, target: [0, -10, 0], position: [190, 125, 258], minDistance: 20, maxDistance: 900 }
 
 const SHOTS: Shot[] = [
-  // Today: our home galaxy, a Milky Way-like spiral (scene units are Mpc).
-  { at: 0, target: [0, 0, 0], position: [0.017, 0.009, 0.027], minDistance: 0.004, maxDistance: 400 },
-  // Pull back to see the cosmic web drifting away.
-  { at: 0.07, target: [0, 0, 0], position: [0.052, 0.024, 0.092], minDistance: 0.004, maxDistance: 400 },
+  // Today: close on our home galaxy, a Milky Way-like spiral.
+  { at: 0, target: [0, 0, 0], position: scaled(OLD_SCALE, [0.011, 0.0085, 0.017]), minDistance: 40, maxDistance: 4e6 },
+  // Swing over the disc while the other galaxies drift away.
+  { at: 0.07, target: [0, 0, 0], position: scaled(OLD_SCALE, [-0.006, 0.014, 0.019]), minDistance: 40, maxDistance: 4e6 },
   BRANE_VIEW,
-  // Expansion stops: come in low to watch the gap and the folds.
-  { at: 0.36, target: [0, 0, 0], position: [210, 70, 280], minDistance: 20, maxDistance: 900 },
-  // Ripples and the collision.
-  { at: 0.48, target: [0, 0, 0], position: [205, 5, 275], minDistance: 15, maxDistance: 900 },
+  // Expansion stops: come closer to watch the gap close and the folds iron out.
+  { at: 0.36, target: [0, -6, 0], position: [175, 95, 235], minDistance: 20, maxDistance: 900 },
+  // Ripples and the collision, from above so both sheets fill a phone screen.
+  { at: 0.48, target: [-20, -4, -25], position: [118, 118, 160], minDistance: 15, maxDistance: 900 },
   // The fireball cools: step back to see both sheets fly apart.
-  { at: 0.6, target: [0, 0, 0], position: [250, 150, 336], minDistance: 20, maxDistance: 900 },
-  // A new universe in 3D.
-  { at: 0.728, target: [0, 0, 0], position: [2.2, 1.0, 3.8], minDistance: 0.004, maxDistance: 400 },
-  { at: 0.8, target: [0, 0, 0], position: [0.045, 0.026, 0.075], minDistance: 0.004, maxDistance: 400 },
+  { at: 0.6, target: [0, -8, 0], position: [185, 150, 250], minDistance: 20, maxDistance: 900 },
+  // Into the new universe's gas web as the sheets' last light fades.
+  { at: 0.71, target: [0, 0, 0], position: scaled(NEW_SCALE, [2.2, 1.0, 3.8]), minDistance: 0.4, maxDistance: 40_000 },
+  { at: 0.8, target: [0, 0, 0], position: scaled(NEW_SCALE, [0.017, 0.01, 0.029]), minDistance: 0.4, maxDistance: 40_000 },
+  // Ease back out in two steps, so the galaxy never vanishes in one jump.
+  { at: 0.855, target: [0, 0, 0], position: scaled(NEW_SCALE, [0.03, 0.02, 0.05]), minDistance: 0.4, maxDistance: 40_000 },
   // Again and again: the cycle seen from far outside.
-  { at: 0.88, target: [0, -4, 0], position: [270, 165, 370], minDistance: 20, maxDistance: 900 },
+  { at: 0.88, target: [0, -4, 0], position: [175, 120, 240], minDistance: 20, maxDistance: 900 },
 ]
 
 const WEB_RADIUS = 260
@@ -40,6 +49,12 @@ const SHEET_GEOMETRY_SIZE = 640
 const REF_TEMPERATURE = 5200
 /** Deep-field galaxies are faint sprites; lift them like a long exposure. */
 const FIELD_GAIN = 3
+/** Galaxy spin in radians per unit of progress. Real galaxies turn ~4 times per
+ * billion years; this is far slower, just enough to feel alive. */
+const SPIN = 2.4
+const GAS_TEMPERATURE = 1500
+const GAS_GAIN = 0.1
+const scratch = new Color()
 
 /** Colour ratio of a blackbody against a reference, so the reference is white. */
 function tintFor(target: Color, tKelvin: number, gain: number) {
@@ -60,26 +75,30 @@ function applyBrane(u: BraneUniforms, look: Look, y: number, seedOff: [number, n
   u.uGlow.value = look.hot ? look.glow : 0
   u.uGlowColor.value.setRGB(...look.glowColor)
   u.uMottle.value = look.mottle
+  u.uCharge.value = look.charge
+  u.uRippleShow.value = look.rippleShow
+  u.uDrift.value = look.p * 9
 }
 
-/** A 3D universe: one home spiral and the cosmic web around it. */
-function useUniverse(label: string, sizeScale: number) {
+/** A 3D universe: one home spiral and the cosmic web around it, drawn `scale` times enlarged. */
+function useUniverse(label: string, sizeScale: number, scale: number) {
   const seed = deriveSeed(sessionSeed, label)
   const web = useMemo(() => makeCosmicWeb(seed, { count: 9000, radius: WEB_RADIUS }), [seed])
   const field = useMemo(() => {
     const m = createDeepFieldMaterial(seed)
-    m.uniforms.uSizeScale.value = sizeScale
+    m.uniforms.uSizeScale.value = sizeScale * scale
+    m.uniforms.uFadeDistance.value *= scale
     return m
-  }, [seed, sizeScale])
+  }, [seed, sizeScale, scale])
   const home = useMemo(
     () => makeSpiralGalaxy({ seed, stars: 70_000, scaleLength: 0.0032, arms: createRng(seed).pick([2, 2, 4]) }),
     [seed],
   )
   const stars = useMemo(() => {
     const m = createTintedStarMaterial()
-    m.uniforms.uSizeScale.value = 1.8
+    m.uniforms.uSizeScale.value = 1.8 * scale
     return m
-  }, [])
+  }, [scale])
   useEffect(
     () => () => {
       field.dispose()
@@ -124,8 +143,8 @@ function useBraneGalaxies() {
 export function Scene() {
   useShots(SHOTS, 2.6)
 
-  const old = useUniverse('cycle-ours', 8)
-  const next = useUniverse('cycle-next', 4)
+  const old = useUniverse('cycle-ours', 8, OLD_SCALE)
+  const next = useUniverse('cycle-next', 4, NEW_SCALE)
 
   const sheet = useMemo(() => {
     const g = new PlaneGeometry(SHEET_GEOMETRY_SIZE, SHEET_GEOMETRY_SIZE, 220, 220)
@@ -156,6 +175,8 @@ export function Scene() {
   const newGroup = useRef<Group>(null)
   const braneGroup = useRef<Group>(null)
   const dotPoints = useRef<Points>(null)
+  const oldSpin = useRef<Group>(null)
+  const newSpin = useRef<Group>(null)
 
   useFrame((state) => {
     const look = lookAt(getProgress())
@@ -174,6 +195,7 @@ export function Scene() {
     d.uHomeBright.value = look.homeBright
     tintFor(d.uTint.value, look.dotTemperature, 1)
     d.uViewportHeight.value = state.size.height * state.viewport.dpr
+    d.uPixelRatio.value = state.viewport.dpr
     d.uWrinkle.value = look.wrinkle
     d.uWrinkleScale.value = look.wrinkleScale
     d.uRipple.value = look.ripple
@@ -189,24 +211,38 @@ export function Scene() {
     tintFor(old.field.uniforms.uTint.value, look.dotTemperature, FIELD_GAIN * look.dotBright)
     old.stars.uniforms.uOpacity.value = look.oldUniverse
     tintFor(old.stars.uniforms.uTint.value, look.dotTemperature, look.homeBright)
+    if (oldSpin.current) oldSpin.current.rotation.y = -SPIN * look.p
 
     // The next universe, its galaxies lighting up as space spreads them apart.
     if (newGroup.current) newGroup.current.visible = look.newUniverse > 0.002
     next.field.uniforms.uExpansion.value = Math.max(look.newScale, 0.02)
     next.field.uniforms.uOpacity.value = look.newUniverse
-    tintFor(next.field.uniforms.uTint.value, look.dotTemperature, look.hot ? FIELD_GAIN * look.dotBright : 0)
+    // Stars light up the web; before them, a faint ember of its gas.
+    const fieldTint = next.field.uniforms.uTint.value
+    // In the repeating chapter the next universe stays as it was at its "today".
+    const newLight = look.m.loop ? 1 : look.hot ? look.dotBright : 0
+    tintFor(fieldTint, look.dotTemperature, FIELD_GAIN * newLight)
+    tintFor(scratch, GAS_TEMPERATURE, GAS_GAIN * look.gas)
+    fieldTint.add(scratch)
+    if (newSpin.current) newSpin.current.rotation.y = -SPIN * look.p
     next.stars.uniforms.uOpacity.value = look.newUniverse
-    tintFor(next.stars.uniforms.uTint.value, look.dotTemperature, look.hot ? look.homeBright : 0)
+    tintFor(next.stars.uniforms.uTint.value, look.dotTemperature, look.m.loop ? 1 : look.hot ? look.homeBright : 0)
   })
 
   return (
     <>
-      <group ref={oldGroup}>
-        <StarCloudPoints cloud={old.home} material={old.stars} />
+      <group ref={oldGroup} scale={OLD_SCALE}>
+        <group ref={oldSpin}>
+          <StarCloudPoints cloud={old.home} material={old.stars} />
+        </group>
         <DeepField galaxies={old.web} material={old.field} />
       </group>
-      <group ref={newGroup}>
-        <StarCloudPoints cloud={next.home} material={next.stars} rotation={[0.5, 0.8, 0.2]} />
+      <group ref={newGroup} scale={NEW_SCALE}>
+        <group rotation={[0.5, 0.8, 0.2]}>
+          <group ref={newSpin}>
+            <StarCloudPoints cloud={next.home} material={next.stars} />
+          </group>
+        </group>
         <DeepField galaxies={next.web} material={next.field} />
       </group>
       <group ref={braneGroup}>

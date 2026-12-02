@@ -1,11 +1,12 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import type { Group } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
-import { planckDensity, planckTime } from '../../engine/physics/constants'
-import { formatDistance, formatSeconds, formatTemperature, powerOfTen } from '../../engine/physics/format'
+import { planckTime } from '../../engine/physics/constants'
+import { formatSeconds } from '../../engine/physics/format'
 import { deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
+import { keyframes } from '../../engine/mapping'
 import { getProgress } from '../../engine/timeline'
 import type { Scenario } from '../../engine/types'
 import { type GalaxyInstances, makeCosmicWeb } from '../../engine/universe/cosmicWeb'
@@ -17,10 +18,12 @@ import { createStarMaterial } from '../../engine/universe/starMaterial'
 import { useShots } from '../../engine/useShots'
 import { Flow } from './Flow'
 import { FirstStars } from './FirstStars'
+import { Gas } from './Gas'
 import { getLook } from './look'
 import { Network } from './Network'
-import { createState, stateAt, timeAt, visibleUniverseDiameter } from './physics'
+import { BOUNCE_END, BOUNCE_START, createState, stateAt, timeAt } from './physics'
 import { Sky } from './Sky'
+import { sound } from './sound'
 
 const nextSeed = deriveSeed(sessionSeed, 'the next universe')
 
@@ -37,10 +40,13 @@ function centreOn(group: Group | null, cluster: [number, number, number], spacin
 function OldUniverse() {
   const group = useRef<Group>(null)
   const home = useRef<Group>(null)
-  const galaxy = useMemo(() => makeSpiralGalaxy({ seed: sessionSeed, stars: 60_000, scaleLength: 0.004 }), [])
+  // Stars drawn ~3x their default size: each point stands for a crowd of stars, so the disk glows.
+  const galaxy = useMemo(() => makeSpiralGalaxy({ seed: sessionSeed, stars: 70_000, scaleLength: 0.004, starSize: 0.000045 }), [])
   const galaxyMaterial = useMemo(() => createStarMaterial(), [])
   const webGroup = useRef<Group>(null)
-  const web = useMemo(() => makeCosmicWeb(sessionSeed), [])
+  // ~0.017 galaxies per cubic Mpc, close to the real density of bright galaxies,
+  // so the fall shows a crowd rather than a scatter.
+  const web = useMemo(() => makeCosmicWeb(sessionSeed, { count: 24_000, radius: 70 }), [])
   const cluster = useMemo(() => homeCluster(web), [web])
   const webMaterial = useMemo(() => createDeepFieldMaterial(sessionSeed), [])
   const skyMaterial = useMemo(() => createSkyStarsMaterial(), [])
@@ -66,6 +72,8 @@ function OldUniverse() {
     centreOn(webGroup.current, cluster, look.webSpacing)
     galaxyMaterial.uniforms.uOpacity.value = look.homeOpacity
     home.current?.scale.setScalar(look.homeScale)
+    // The galaxy turns ~50 times before the turnaround; shown as one slow turn.
+    home.current?.rotation.set(0, -look.p * 4, 0)
     skyMaterial.uniforms.uOpacity.value = look.skyStarsOpacity
   })
 
@@ -90,7 +98,10 @@ function NewUniverse() {
   const web = useMemo(() => makeCosmicWeb(nextSeed), [])
   const cluster = useMemo(() => homeCluster(web), [web])
   const webMaterial = useMemo(() => createDeepFieldMaterial(nextSeed), [])
-  const galaxy = useMemo(() => makeSpiralGalaxy({ seed: nextSeed, stars: 60_000, scaleLength: 0.0035, arms: 3 }), [])
+  const galaxy = useMemo(
+    () => makeSpiralGalaxy({ seed: nextSeed, stars: 70_000, scaleLength: 0.0035, arms: 3, starSize: 0.00004 }),
+    [],
+  )
   const galaxyMaterial = useMemo(() => createStarMaterial(), [])
   const skyMaterial = useMemo(() => createSkyStarsMaterial(), [])
 
@@ -126,6 +137,7 @@ function NewUniverse() {
         <StarCloudPoints cloud={galaxy} material={galaxyMaterial} />
       </group>
       <group ref={webGroup}>
+        <Gas web={web} seed={nextSeed} />
         <FirstStars web={web} seed={nextSeed} />
         <DeepField galaxies={web} material={webMaterial} />
       </group>
@@ -133,12 +145,41 @@ function NewUniverse() {
   )
 }
 
+type Drift = { autoRotate: boolean; autoRotateSpeed: number }
+
+/** How fast the camera drifts around its target at each moment (orbit speed units). */
+const driftSpeed = keyframes([
+  [0, 1.2],
+  [0.09, 0.5],
+  [0.3, 0.4],
+  [0.44, 0.7],
+  // Time stands still at the bounce, and so does the camera.
+  [BOUNCE_START, 0],
+  [BOUNCE_END, 0],
+  [0.5, 0.9],
+  [0.555, 2.4], // inflation: the view swings round as space explodes
+  [0.6, 0.6],
+  [0.76, 0.5],
+  [0.9, 0.8],
+  [1, 0.6],
+])
+
+function CameraDrift() {
+  const controls = useThree((s) => s.controls) as Drift | null
+  useFrame(() => {
+    if (controls) controls.autoRotateSpeed = driftSpeed(getProgress())
+  })
+  return null
+}
+
 function Scene() {
   useShots([
-    // Our home galaxy, today.
-    { at: 0, target: [0, 0, 0], position: [0.032, 0.016, 0.05], minDistance: 0.004, maxDistance: 300 },
-    // The fall: back out to watch the cosmic web pull together.
-    { at: 0.09, target: [0, 0, 0], position: [5.5, 2.4, 9.5], minDistance: 0.004, maxDistance: 300 },
+    // Our home galaxy, today, close enough to fill the view.
+    { at: 0, target: [0, 0, 0], position: [0.017, 0.011, 0.029], minDistance: 0.004, maxDistance: 300 },
+    // Pull back: our galaxy and its neighbours.
+    { at: 0.045, target: [0, 0, 0], position: [0.032, 0.017, 0.058], minDistance: 0.004, maxDistance: 300 },
+    // The fall: back out to the home cluster to watch it pull together.
+    { at: 0.09, target: [0, 0, 0], position: [1.5, 0.75, 2.7], minDistance: 0.004, maxDistance: 300 },
     // The sky catches fire: closer, as galaxies crowd in.
     { at: 0.18, target: [0, 0, 0], position: [3.5, 1.6, 6.5], minDistance: 0.004, maxDistance: 300 },
     // Inside the fireball.
@@ -152,12 +193,13 @@ function Scene() {
     { at: 0.6, target: [0, 0, 0], position: [1.6, -0.6, 5.0], minDistance: 0.2, maxDistance: 20 },
     { at: 0.69, target: [0, 0, 0], position: [0.4, 0.4, 4.2], minDistance: 0.2, maxDistance: 20 },
     // A new cosmic web, then a new home galaxy.
-    { at: 0.765, target: [0, 0, 0], position: [5, 2.2, 8.8], minDistance: 0.004, maxDistance: 300 },
-    { at: 0.9, target: [0, 0, 0], position: [0.03, 0.022, 0.05], minDistance: 0.004, maxDistance: 300 },
+    { at: 0.765, target: [0, 0, 0], position: [3.3, 1.45, 5.8], minDistance: 0.004, maxDistance: 300 },
+    { at: 0.9, target: [0, 0, 0], position: [0.022, 0.016, 0.037], minDistance: 0.004, maxDistance: 300 },
   ])
 
   return (
     <>
+      <CameraDrift />
       <Sky seed={sessionSeed} />
       <OldUniverse />
       <Flow seed={sessionSeed} />
@@ -168,92 +210,43 @@ function Scene() {
   )
 }
 
-// --- HUD numbers -----------------------------------------------------------
+// --- Clock ------------------------------------------------------------------
 
-const readoutState = createState()
+const clockState = createState()
 
-function formatTime(t: number) {
+function formatSpan(t: number) {
   const abs = Math.abs(t)
-  if (abs === 0) return 'Now'
   if (abs < 1000 * planckTime) return `${Number((abs / planckTime).toPrecision(2))} Planck times`
   return formatSeconds(abs)
-}
-
-function formatDensity(rho: number) {
-  const x = rho / planckDensity
-  return x >= 0.01 ? x.toFixed(2) : powerOfTen(x)
-}
-
-function formatSize(meters: number) {
-  const ly = meters / 9.4607304725808e15
-  return ly >= 1e12 ? `${powerOfTen(ly)} light-years` : formatDistance(meters)
 }
 
 const scenario: Scenario = {
   durationSeconds: 110,
   chapters: [
-    {
-      at: 0,
-      title: 'Today',
-      caption: 'Our universe today, from a random corner of space. In one recent fit to the data, dark energy is fading and the expansion will stop.',
-    },
-    {
-      at: 0.09,
-      title: 'The fall',
-      caption: '12.5 billion years from now, space stops growing and starts to shrink. Galaxies fall back toward each other, faster and faster.',
-    },
-    {
-      at: 0.195,
-      title: 'The sky catches fire',
-      caption: 'The afterglow of the Big Bang is squeezed hotter and hotter. The sky turns red, then brighter than the Sun, and stars are cooked from outside.',
-    },
-    {
-      at: 0.265,
-      title: 'Everything melts',
-      caption: 'Atoms, then atomic nuclei, then protons are torn apart. In the last instant, everything is one smooth, blinding fluid.',
-    },
-    {
-      at: 0.345,
-      title: 'Space turns grainy',
-      caption: 'At the smallest scales, space is not smooth. In loop quantum gravity it is woven from tiny pieces that cannot be split, like threads in a fabric.',
-    },
-    {
-      at: 0.44,
-      title: 'The bounce',
-      caption: 'At 41% of the Planck density (2 × 10⁹⁶ kg in every cubic metre), space cannot be squeezed any further. Gravity turns into a push and the collapse reverses.',
-    },
-    {
-      at: 0.52,
-      title: 'Thrown back out',
-      caption: 'A new universe rushes outward. A burst of inflation stretches it about 10²⁶ times over in a split second, leaving it cold and empty.',
-    },
-    {
-      at: 0.59,
-      title: 'A new fire',
-      caption: 'The energy that drove inflation turns into a blazing hot plasma. A new Big Bang has begun, and it starts to cool.',
-    },
-    {
-      at: 0.69,
-      title: 'First light',
-      caption: 'After 380,000 years the plasma cools to about 3,000 degrees and turns clear. Its glow fades from orange to red, then into darkness.',
-    },
-    {
-      at: 0.79,
-      title: 'Full circle',
-      caption: 'New stars and galaxies light up a universe much like ours. Whether any trace of us made it through the bounce is still an open question.',
-    },
+    // DESI 2025 hints that dark energy is weakening (DESI DR2, arXiv:2503.14738).
+    { at: 0, title: 'Today', fact: 'Dark energy may be running out.' },
+    // In a shrinking universe every distant galaxy is blueshifted, coming closer.
+    { at: 0.09, title: 'The fall', fact: 'Every galaxy is now falling toward us.' },
+    // The background radiation passes the Sun's 5,772 K surface temperature.
+    { at: 0.2, title: 'The sky catches fire', fact: 'Soon the whole sky outshines the Sun.' },
+    { at: 0.345, title: 'Space turns grainy', fact: 'Here, space itself comes in pieces.' },
+    // 5 ml at 0.41 Planck densities is ~1e91 kg; today's visible universe holds ~1e54 kg.
+    { at: 0.44, title: 'The bounce', fact: "A teaspoon outweighs today's visible universe." },
+    { at: 0.48, title: 'Rebound', fact: 'Gravity turns into a push.' },
+    // ~60 e-folds (Ashtekar & Sloan 2011), over until ~8e-37 s.
+    { at: 0.555, title: 'Inflation', fact: 'Space grows 10²⁶ times in 10⁻³⁶ seconds.' },
+    { at: 0.715, title: 'First light', fact: 'The fog clears, 380,000 years after the bounce.' },
+    // Population III stars: tens to hundreds of solar masses (Bromm & Larson 2004).
+    { at: 0.79, title: 'First stars', fact: 'The first stars weigh hundreds of Suns.' },
+    { at: 0.9, title: 'Full circle', fact: 'Maybe our own Big Bang was a bounce.' },
   ],
-  readouts: (p) => {
-    const s = stateAt(timeAt(p), readoutState)
-    return [
-      { label: s.t < 0 ? 'Until the bounce' : s.t > 0 ? 'Since the bounce' : 'The bounce', value: formatTime(s.t) },
-      { label: 'Density (Planck = 1)', value: formatDensity(s.rho) },
-      { label: 'Temperature', value: formatTemperature(s.temperature) },
-      s.newScale > 0
-        ? { label: 'New visible universe', value: formatSize(visibleUniverseDiameter * s.newScale) }
-        : { label: 'Our visible universe', value: formatSize(visibleUniverseDiameter * s.oldScale) },
-    ]
+  clock: (p) => {
+    const { t } = stateAt(timeAt(p), clockState)
+    if (t === 0) return 'The bounce'
+    return t < 0 ? `${formatSpan(t)} to the bounce` : `${formatSpan(t)} after the bounce`
   },
+  sound,
+  preview: { from: 0.438, to: 0.4925 },
   Scene,
 }
 

@@ -1,6 +1,6 @@
 import { au, c, earthRadius, lightYear, megaparsec, parsec, planckLength, secondsPerYear, solarRadius } from '../../engine/physics/constants'
 import { integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
-import { keyframes, lerp, smoothstep } from '../../engine/mapping'
+import { clamp, keyframes, lerp, smoothstep } from '../../engine/mapping'
 import { createRng, deriveSeed } from '../../engine/random'
 import { makeCosmicWeb } from '../../engine/universe/cosmicWeb'
 
@@ -35,25 +35,54 @@ const SUN_GALACTIC_RADIUS = 8.2 * kpc
 // Milky Way thin-disk scale length ~2.6 kpc (Bland-Hawthorn & Gerhard 2016).
 export const DISK_SCALE_KPC = 2.6
 const DISK_EDGE = 15 * kpc
-const EARTH_CROSSING = (2 * 6.371e6) / c // 43 ms (dossier timeline)
+export const EARTH_CROSSING = (2 * 6.371e6) / c // 43 ms (dossier timeline)
+export const WEB_RADIUS_MPC = 150
+
+export const DURATION_SECONDS = 110
 
 /** Timeline anchors (progress) for chapters and camera moves. */
 export const P = {
-  zoomOut: 0.035,
-  dive: 0.075,
-  circle: 0.165,
-  pinch: 0.265,
-  nucleate: 0.315,
-  edge: 0.345,
-  galaxies: 0.47,
-  home: 0.62,
-  sun: 0.76,
-  sunCross: 0.8,
-  earth: 0.865,
-  after: 0.9,
+  zoomOut: 0.025,
+  fly: 0.045,
+  dive: 0.085,
+  circle: 0.112,
+  pinch: 0.19,
+  nucleate: 0.235,
+  edge: 0.255,
+  galaxies: 0.36,
+  pullBack: 0.46,
+  homeZoom: 0.5565,
+  home: 0.56,
+  toSun: 0.635,
+  sun: 0.7,
+  sunCross: 0.765,
+  earth: 0.83,
+  earthHit: 0.882,
+  earthGone: 0.888,
+  after: 0.892,
 } as const
 
-const AFTER_SPAN = 120e6 * secondsPerYear // last chapter: 120 million years
+// While the edge crosses the web toward us, the view centres this far along
+// the way from us to where it began (keeps the hole near the middle).
+const K_MID = 0.9
+// The zoom from the whole hole to our galaxy, eased twice so the decades in
+// between, where there is nothing to see, pass in a blink.
+const homeZoom = (p: number) => smoothstep(0, 1, smoothstep(P.homeZoom, P.home, p))
+/**
+ * Meanwhile the camera glides in from the overview to about 4.5x closer, over
+ * 2.2 s (0.02 of the timeline at normal speed) with the director's cubic
+ * ease. Zooming in that much further, then easing back out as it arrives,
+ * keeps our galaxy one size on screen. Returns log10 of the extra zoom.
+ */
+function homeDolly(p: number) {
+  const k = clamp((p - P.homeZoom) / 0.02)
+  const eased = k < 0.5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2
+  return Math.log10(lerp(4.5, 1, eased))
+}
+// The edge's distance from the Sun when the view arrives there.
+const SUN_LEAD = 0.5 * kpc
+// After Earth: long enough for the edge to sweep through every modelled galaxy.
+const AFTER_SPAN = 450e6 * secondsPerYear
 
 // Today's universe, Planck 2018 LambdaCDM. Over a few hundred million years
 // the expansion stretches distances by ~2%, which the wall has to cross too.
@@ -131,7 +160,9 @@ export type State = {
 
 export function createModel(seed: number) {
   const rng = createRng(deriveSeed(seed, 'bubble-of-nothing'))
-  const web = makeCosmicWeb(seed, { count: 20000, radius: 300 })
+  // 60,000 galaxies within 150 Mpc is ~4e-3 per Mpc^3, about the real density
+  // of bright galaxies. Beyond that, the far field stands in for the rest.
+  const web = makeCosmicWeb(seed, { count: 60000, radius: WEB_RADIUS_MPC })
 
   // Where it starts: a random point of empty space on the outskirts of a
   // galaxy cluster 45-95 Mpc (150-300 million light-years) from us.
@@ -182,29 +213,36 @@ export function createModel(seed: number) {
   }
   const tGalStart = tFirstContact - (2 * kpc) / c
 
-  const growthLogT = keyframes([
+  // log10 of seconds since the hole formed. Between 10^-40 s and 10^13 s
+  // there is nothing near it but empty space, so those 53 powers of ten pass
+  // in about two seconds.
+  const logT = keyframes([
     [P.nucleate, -44],
     [P.edge, -42.3],
-    [0.41, -40.5],
-    [P.galaxies, 13.5],
-  ])
-  const cosmicLogT = keyframes([
-    [P.galaxies, 13.5],
-    [0.52, 15.3],
+    [0.29, -40.3],
+    [0.31, 13.7],
+    [P.galaxies, 14.4],
+    [P.pullBack, 15.0],
     [P.home, Math.log10(tGalStart)],
   ])
+  // Seconds before the edge reaches the Sun: the last 2 kpc of stars pass
+  // quickly, the last minute (when the Sun's reflection shows) slowly.
   const approachLogTau = keyframes([
-    [P.sun, Math.log10((2.2 * kpc) / c)],
+    [P.sun, Math.log10(SUN_LEAD / c)],
+    [P.sun + 0.012, Math.log10(60)],
     [P.sunCross, Math.log10(4)],
   ])
-  const earthLogTau = keyframes([
-    [P.earth, Math.log10(earthDelay - 3.5)],
-    [0.895, Math.log10(EARTH_CROSSING)],
+  // Seconds until the edge reaches Earth's centre: the first 8 minutes pass
+  // quickly, the last second (when the reflection is close) slowly.
+  const earthLogLeft = keyframes([
+    [P.earth, Math.log10(earthDelay - 2.6)],
+    [P.earth + 0.015, 0],
+    [P.earthHit, Math.log10(EARTH_CROSSING / 2)],
   ])
   const diveLogV = keyframes([
     [P.dive, Math.log10(megaparsec)],
-    [0.09, Math.log10(megaparsec) - 0.9],
-    [0.13, -27],
+    [0.09, Math.log10(megaparsec) - 1],
+    [0.106, -31.5],
     [P.circle, Math.log10(R_KK)],
   ])
 
@@ -216,21 +254,30 @@ export function createModel(seed: number) {
       return
     }
     if (p < P.home) {
-      out.t = 10 ** (p < P.galaxies ? growthLogT(p) : cosmicLogT(p))
+      out.t = 10 ** logT(p)
       out.tauSun = out.t - tSun
       return
     }
     let tau: number
-    if (p < P.sun) tau = lerp(tGalStart - tSun, (-2.2 * kpc) / c, (p - P.home) / (P.sun - P.home))
+    if (p < P.sun) tau = lerp(tGalStart - tSun, -SUN_LEAD / c, (p - P.home) / (P.sun - P.home))
     else if (p < P.sunCross) tau = -(10 ** approachLogTau(p))
-    // The 4.6 s crossing of the Sun plays at about real speed.
-    else if (p < P.earth) tau = lerp(-4, 3.5, (p - P.sunCross) / (P.earth - P.sunCross))
-    else if (p < 0.895) tau = earthDelay - 10 ** earthLogTau(p)
-    else if (p < P.after) tau = earthDelay + lerp(-EARTH_CROSSING, 0.05, (p - 0.895) / (P.after - 0.895))
-    else tau = earthDelay + 0.05 + lerp(0, AFTER_SPAN, (p - P.after) / (1 - P.after))
+    // The 4.6 s crossing of the Sun plays at about real speed, and cuts to
+    // Earth on the Sun's last sliver.
+    else if (p < P.earth) tau = lerp(-4, 2.0, (p - P.sunCross) / (P.earth - P.sunCross))
+    else if (p < P.earthHit) tau = earthDelay - 10 ** earthLogLeft(p)
+    // Earth's 43 ms crossing is slowed about 15x so it can be seen at all.
+    else if (p < P.earthGone) tau = earthDelay + lerp(-0.5, 0.5, (p - P.earthHit) / (P.earthGone - P.earthHit)) * EARTH_CROSSING
+    else if (p < P.after) tau = earthDelay + lerp(EARTH_CROSSING / 2, 0.1, (p - P.earthGone) / (P.after - P.earthGone))
+    else tau = earthDelay + 0.1 + lerp(0, AFTER_SPAN, (p - P.after) / (1 - P.after))
     out.t = tSun + tau
     out.tauSun = tau
   }
+
+  const logKpc = Math.log10(kpc)
+  const logMpc = Math.log10(megaparsec)
+  const sunView = 1.3 * solarRadius
+  const earthView = 1.3 * earthRadius
+  const logDView = Math.log10(D / 30)
 
   /**
    * Where the view is centred, written into out. Every stop on the path is
@@ -241,28 +288,24 @@ export function createModel(seed: number) {
     let kN = 0
     let kS = 0
     let kE = 0
-    if (p < 0.04) kN = 0
-    else if (p < 0.085) kN = smoothstep(0.04, 0.085, p)
-    else if (p < P.galaxies) kN = 1
-    else if (p < 0.52) kN = lerp(1, 0.5, smoothstep(P.galaxies, 0.52, p))
-    else if (p < P.home) kN = 0.5
-    else if (p < 0.66) kN = 0.5 * (1 - smoothstep(P.home, 0.66, p))
-    else if (p < 0.68) kN = 0
-    else if (p < P.sun) kS = smoothstep(0.68, P.sun, p)
+    if (p < P.fly) kN = 0
+    else if (p < P.dive) kN = smoothstep(P.fly, P.dive, p)
+    else if (p < P.pullBack) kN = 1
+    else if (p < P.homeZoom) kN = lerp(1, K_MID, smoothstep(P.pullBack, P.pullBack + 0.04, p))
+    else if (p < P.home) {
+      // Shrink the offset with the view scale, so our galaxy slides steadily
+      // into the centre while the view zooms in on it.
+      const zoom = homeZoom(p)
+      kN = K_MID * (1 - zoom) * 10 ** (zoom * (logKpc - homeDolly(p) - logDView))
+    }
+    else if (p < P.toSun) kN = 0
+    else if (p < P.sun) kS = smoothstep(P.toSun, P.sun, p)
     else if (p < P.earth) kS = 1
     else if (p < P.after) kE = 1
-    else {
-      const k = smoothstep(P.after, 0.95, p)
-      kE = 1 - k
-      kN = 0.4 * k
-    }
+    else kN = 1 // afterwards: the hole's centre, seen from far outside
     for (let i = 0; i < 3; i++) out[i] = kN * a * Nc[i] + kS * S[i] + kE * E[i]
   }
 
-  const logKpc = Math.log10(kpc)
-  const logMpc = Math.log10(megaparsec)
-  const sunView = 1.3 * solarRadius
-  const earthView = 1.3 * earthRadius
 
   function state(p: number, out: State): State {
     times(p, out)
@@ -295,21 +338,25 @@ export function createModel(seed: number) {
     }
 
     let logV: number
-    if (p < P.zoomOut) logV = logKpc
-    else if (p < P.dive) logV = lerp(logKpc, logMpc, smoothstep(P.zoomOut, 0.07, p))
+    if (p < P.zoomOut) logV = lerp(logKpc - 0.15, logKpc, smoothstep(0, P.zoomOut, p))
+    else if (p < P.dive) logV = lerp(logKpc, logMpc, smoothstep(P.zoomOut, P.fly, p))
     else if (p < P.circle) logV = diveLogV(p)
-    else if (p < P.galaxies) {
-      // Keep the growing hole about 2.5 units across once it outgrows the view.
+    else if (p < P.homeZoom) {
+      // Keep the growing hole about 2.5 units in radius once it outgrows the
+      // view, then settle on a view of the whole way from it to us.
       const k = W / (2.5 * R_KK)
-      logV = Math.log10(R_KK) + 0.25 * Math.log10(1 + k ** 4)
-    } else if (p < 0.5) {
-      const tracking = Math.log10(W / 2.5)
-      logV = lerp(tracking, logMpc, smoothstep(P.galaxies, 0.5, p))
-    } else if (p < P.home) logV = logMpc
-    else if (p < P.sun) logV = lerp(logMpc, logKpc, smoothstep(P.home, 0.67, p))
-    else if (p < P.earth) logV = Math.log10(Math.max(sunView, sdF / 2.2))
-    else if (p < P.after) logV = Math.log10(Math.max(earthView, sdF / 2.2))
-    else logV = lerp(Math.log10(earthView), logMpc, smoothstep(P.after, 0.95, p))
+      const tracking = Math.log10(R_KK) + 0.25 * Math.log10(1 + k ** 4)
+      logV = lerp(tracking, logDView, smoothstep(P.pullBack, P.pullBack + 0.04, p))
+    } else if (p < P.home) logV = lerp(logDView, logKpc - homeDolly(p), homeZoom(p))
+    else if (p < P.toSun) logV = logKpc - homeDolly(p)
+    // Fly in toward the Sun through the stars around it.
+    else if (p < P.sun) logV = lerp(logKpc, Math.log10(SUN_LEAD / 1.4), smoothstep(P.toSun, P.sun, p))
+    else if (p < P.earth) logV = Math.log10(Math.max(sunView, sdF / 1.4))
+    else if (p < P.after) logV = Math.log10(earthView)
+    // Afterwards the view starts from a small hole, so the camera (still where
+    // it watched Earth) is outside it, and pulls back to a hole of fixed size
+    // on screen while it eats the rest.
+    else logV = Math.log10(W) - lerp(Math.log10(2), Math.log10(30), smoothstep(P.after, P.after + 0.02, p))
 
     out.V = 10 ** logV
     out.a = a
@@ -320,15 +367,9 @@ export function createModel(seed: number) {
     return out
   }
 
-  /** Distance from the edge to Earth in metres (negative once Earth is gone). */
-  function edgeToEarth(s: State) {
-    if (s.t < 0) return D
-    if (s.t > tSun - 1e13) return -c * (s.tauSun - earthDelay)
-    return Math.hypot(S[0] - s.a * Nc[0], S[1] - s.a * Nc[1], S[2] - s.a * Nc[2]) - s.W
-  }
-
   return {
     web,
+    node: scale(node, megaparsec),
     Nc,
     D,
     n,
@@ -343,7 +384,6 @@ export function createModel(seed: number) {
     nSun,
     earthDelay,
     state,
-    edgeToEarth,
     newState: (): State => ({
       V: 1,
       F: [0, 0, 0],

@@ -1,6 +1,5 @@
-import { keyframes } from '../../engine/mapping'
+import { inverseKeyframes, keyframes } from '../../engine/mapping'
 import { hubbleTimeGyr, lightYear, megaparsec, planck2018, secondsPerYear } from '../../engine/physics/constants'
-import { formatSeconds, formatYears, powerOfTen, superscript } from '../../engine/physics/format'
 
 // Flat LambdaCDM with Planck 2018 parameters (engine constants, arXiv:1807.06209),
 // tabulated in ln(a) so the far future (a ~ 10^(10^89)) stays representable.
@@ -63,7 +62,6 @@ function interp(from: Float64Array, to: Float64Array, x: number) {
 /** Age of our universe today in years, from this model (~13.79 Gyr). */
 export const AGE_NOW_YEARS = interp(lnAs, ages, 0) * 1e9
 export const LOG_AGE_NOW = Math.log10(AGE_NOW_YEARS)
-export const ETA_NOW = interp(lnAs, etas, 0)
 
 /** ln(a) at a cosmic age given as log10(years). Exponential growth past the table. */
 export function lnAAtLogAge(logAgeYears: number) {
@@ -101,75 +99,48 @@ export function newAeonLnA(logSeconds: number) {
   return interp(ages, lnAs, gyr)
 }
 
-export function newAeonEta(lnA: number) {
-  if (lnA <= LN_A_MIN) return (Math.exp(lnA) * tHubble) / Math.sqrt(omegaR)
-  return interp(lnAs, etas, lnA)
-}
-
 /** Background radiation temperature, log10 K: T = 2.7255 K / a. */
 export const log10Temperature = (lnA: number) => Math.log10(tCmb) - lnA / Math.LN10
 
 // Black holes: lifetime ~ 10^67 N^3 years for N solar masses (Tod 2021, as
-// summarised in the research file), Hawking temperature 6.17e-8 K x (Msun / M).
+// summarised in the research file).
 export const logEvaporationYears = (log10SolarMasses: number) => 67 + 3 * log10SolarMasses
-export const log10HawkingKelvin = (log10SolarMasses: number) => Math.log10(6.17e-8) - log10SolarMasses
 
 // ---------------------------------------------------------------------------
 // Timeline. Old aeon: progress -> log10(cosmic age in years). New aeon:
 // progress -> log10(seconds since its Big Bang).
 
 export const P_CROSS = 0.665
-export const P_NO_CLOCK = 0.56
+export const P_NO_CLOCK = 0.53
 
-export const logAgeAt = keyframes([
+const OLD_AEON_KEYS = [
   [0, LOG_AGE_NOW],
   [0.03, 10.15],
   [0.09, 10.6],
   [0.16, 11.3],
   [0.215, 14], // last red dwarfs die (~10^14 yr, Dyson 1979)
-  [0.28, 19.5], // galaxies dissolve (~10^19 yr)
-  [0.335, 66],
-  [0.36, 72], // stellar-mass black holes evaporate (~10^67 yr)
-  [0.375, 85],
+  [0.29, 19.5], // galaxies dissolve (~10^19 yr)
+  [0.31, 64],
+  [0.345, 72.5], // stellar-mass black holes evaporate (~10^68-10^72 yr)
+  [0.36, 85],
+  [0.455, 95.6], // galaxy black holes, 10^6-10^9.5 suns
   [0.485, 100.3], // largest black holes, 10^11 suns: 10^100 yr
   [P_NO_CLOCK, 120],
-])
+] as const
+export const logAgeAt = keyframes(OLD_AEON_KEYS)
+/** Progress at which the old aeon reaches a given log10 age. */
+export const progressAtLogAge = inverseKeyframes(OLD_AEON_KEYS)
+
+/** Today in the new aeon: the same 13.8 billion years after its Big Bang. */
+const LOG_NOW_SECONDS = Math.log10(AGE_NOW_YEARS * secondsPerYear)
 
 export const newLogSecondsAt = keyframes([
   [P_CROSS, -43.3], // Planck time
-  [0.68, -10],
-  [0.695, 0],
-  [0.725, 10],
-  [0.775, 13.08], // ~380,000 years: the new sky turns clear (recombination)
-  [1, 13.3],
+  [0.672, -10],
+  [0.68, 0],
+  [0.69, 10],
+  [0.765, 13.08], // ~380,000 years: the new sky turns clear (recombination)
+  [0.86, 13.6],
+  [0.9, LOG_NOW_SECONDS - 0.05],
+  [1, LOG_NOW_SECONDS],
 ])
-
-// ---------------------------------------------------------------------------
-// Formatting for numbers far outside a double (10^(10^89)).
-
-/** 10^x written out, where x itself may be astronomically large. */
-export function formatPow10(log10x: number) {
-  const abs = Math.abs(log10x)
-  if (abs < 1e4) return `10${superscript(Math.round(log10x))}`
-  // "10^(2.5 × 10⁸⁹)": the exponent itself written as a power of ten.
-  const inner = powerOfTen(abs, 2)
-  return log10x < 0 ? `10^(-${inner})` : `10^(${inner})`
-}
-
-export function formatScale(lnA: number) {
-  const l = lnA / Math.LN10
-  if (l > -2 && l < 3) return `${Number(Math.exp(lnA).toPrecision(3))}× today`
-  if (l <= -2 && l > -7) return `1/${Number((10 ** -l).toPrecision(3)).toLocaleString('en-US')} of today`
-  return `${formatPow10(l)} × today`
-}
-
-export function formatLogKelvin(log10K: number) {
-  if (log10K > -2 && log10K < 5) return `${Number((10 ** log10K).toPrecision(3)).toLocaleString('en-US')} K`
-  return `${formatPow10(log10K)} K`
-}
-
-export function formatLogGyr(log10Gyr: number) {
-  if (log10Gyr > -6) return formatYears(10 ** (log10Gyr + 9))
-  if (log10Gyr + 9 > -300) return formatSeconds(10 ** (log10Gyr + 9) * secondsPerYear)
-  return `${formatPow10(log10Gyr + 9)} years`
-}

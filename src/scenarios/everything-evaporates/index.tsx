@@ -4,80 +4,80 @@ import { Color, type Group, TorusGeometry, Vector3 } from 'three'
 import { CinematicEffects } from '../../engine/CinematicEffects'
 import { smoothstep } from '../../engine/mapping'
 import { integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
-import { formatTemperature } from '../../engine/physics/format'
 import { createRng, deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
 import { getProgress } from '../../engine/timeline'
-import type { Readout, Scenario } from '../../engine/types'
+import type { Scenario } from '../../engine/types'
 import { makeCosmicWeb } from '../../engine/universe/cosmicWeb'
 import { createDeepFieldMaterial, DeepField } from '../../engine/universe/DeepField'
-import { type Shot, useShots } from '../../engine/useShots'
+import type { Shot } from '../../engine/useShots'
+import { useDirector } from './director'
 import { Body, type BodyState } from './Body'
-import { Halo, haloModel, HALO_RADIUS } from './Halo'
+import { Halo, HALO_RADIUS } from './Halo'
+import { Nebula } from './Nebula'
+import { createNoiseTexture } from './noise'
 import {
   blackHole,
-  blackHoleRadius,
+  CH,
   emberColor,
+  emberGain,
   ends,
-  formatMass,
-  formatSize,
   formatTime,
-  glowTemperature,
-  halo,
   human,
-  humanHeight,
-  logYearsAt,
   massFraction,
   moon,
-  moonRadius,
   neutronStar,
-  neutronStarRadius,
   whiteDwarf,
-  whiteDwarfRadius,
-  whiteDwarfSurfaceT,
   whiteDwarfThermal,
   yearsAt,
 } from './physics'
-import { createSkyMaterial, galacticPlane, Sky } from './Sky'
+import { createBandMaterial, createSkyMaterial, galacticPlane, Sky } from './Sky'
 import { createBodyMaterial } from './shaders'
+import { sound } from './sound'
 
 // Everything Evaporates: a close tour of objects glowing themselves away by
 // gravitational pair production (Wondrak, van Suijlekom & Falcke 2023, 2025),
-// each on its published timescale.
+// each on its published timescale. It opens inside the planetary nebula of a
+// newborn white dwarf, then watches the stars die before the glow begins.
 
-const CH = {
-  today: 0,
-  starsOut: 0.06,
-  glow: 0.165,
-  blackHole: 0.245,
-  neutronStar: 0.32,
-  whiteDwarf: 0.42,
-  moon: 0.535,
-  you: 0.62,
-  halo: 0.775,
-  nothing: 0.93,
+type V3 = [number, number, number]
+const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+const scale = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
+/** Turns a vector about the vertical axis, from +z towards +x. */
+function yaw([x, y, z]: V3, degrees: number): V3 {
+  const a = (degrees * Math.PI) / 180
+  return [Math.cos(a) * x + Math.sin(a) * z, y, Math.cos(a) * z - Math.sin(a) * x]
 }
 
-// Where each object floats in the scene (arbitrary units; each is framed alone).
-const WD: [number, number, number] = [0, 0, 0]
-const BH: [number, number, number] = [70, 12, -50]
-const NS: [number, number, number] = [-60, -10, -70]
-const MOON: [number, number, number] = [30, -6, 90]
-const HELMET: [number, number, number] = [37.5, -5, 109.5]
-const HALO_CENTER: [number, number, number] = [20, 0, 20]
+// Where each object floats (arbitrary units). Each one sits a little to the
+// side of the previous one, behind it as seen from that one's last shot, so
+// every glide has its next subject in view (see director.ts). TURN rotates
+// each object's camera offsets and key light together, keeping its look.
+const WD: V3 = [0, 0, 0]
+const BH: V3 = [-6, 1.8, -9.6]
+const NS: V3 = [7.2, -1.8, -13.2]
+const MOON: V3 = [0, -6, 40]
+const TURN = { whiteDwarfGlow: -35, blackHole: -85, neutronStar: 140, whiteDwarfLast: 195, moon: 145 }
+const HELMET = add(MOON, yaw([7.5, 1, 19.5], TURN.moon))
+// Centred on the helmet, so the final shot pulls straight back from it.
+const HALO_CENTER = HELMET
 const MOON_R = 7
 const HELMET_R = 0.35
 
-const add = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
-  a[0] + b[0],
-  a[1] + b[1],
-  a[2] + b[2],
-]
-
-// The curvature glow is introduced in the third chapter and shown from then on.
-const emberGain = (p: number) => smoothstep(CH.glow - 0.002, CH.glow + 0.035, p)
-
 const NO_HEAT = new Color(0, 0, 0)
+
+/**
+ * Bodies stay hidden until just before the camera turns to them, so they
+ * never block an earlier view, then grow in over ~0.7 s.
+ */
+function offStage(p: number, from: number, s: BodyState) {
+  if (p >= from) return false
+  s.radius = 0
+  s.burst = -1
+  return true
+}
+const growIn = (p: number, from: number) => smoothstep(from, from + 0.006, p)
+const APPEARS = { blackHole: 0.198, neutronStar: 0.3, moon: 0.515 }
 
 function whiteDwarfFrame(p: number, s: BodyState) {
   const y = yearsAt(p)
@@ -92,10 +92,11 @@ function whiteDwarfFrame(p: number, s: BodyState) {
   else s.thermal.copy(NO_HEAT)
 }
 
-function runawayFrame(body: typeof blackHole, end: number, brightness: number) {
+function runawayFrame(body: typeof blackHole, from: number, end: number, brightness: number) {
   return (p: number, s: BodyState) => {
+    if (offStage(p, from, s)) return
     const f = massFraction(body, yearsAt(p))
-    s.radius = f
+    s.radius = f * growIn(p, from)
     s.heat = f > 0 ? 1 / f : 1
     // Colour tracks the true heating; brightness is compressed so the end stays readable.
     s.glow = brightness * emberGain(p) * Math.min(s.heat, 14) ** 0.25
@@ -104,27 +105,29 @@ function runawayFrame(body: typeof blackHole, end: number, brightness: number) {
   }
 }
 
-const blackHoleFrame = runawayFrame(blackHole, ends.blackHole, 0.95)
-const neutronStarFrame = runawayFrame(neutronStar, ends.neutronStar, 0.75)
+const blackHoleFrame = runawayFrame(blackHole, APPEARS.blackHole, ends.blackHole, 0.95)
+const neutronStarFrame = runawayFrame(neutronStar, APPEARS.neutronStar, ends.neutronStar, 0.75)
 
 function moonFrame(p: number, s: BodyState) {
+  if (offStage(p, APPEARS.moon, s)) return
   const f = massFraction(moon, yearsAt(p))
-  s.radius = MOON_R * Math.cbrt(f)
+  s.radius = MOON_R * Math.cbrt(f) * growIn(p, APPEARS.moon)
   s.heat = 1
   s.glow = 0.55 * emberGain(p)
   s.shed = 0.7
   s.burst = (p - ends.moon) / 0.03
 }
 
-const HELMET_KEY: [number, number, number] = [0.6, 0.55, 0.55]
+const HELMET_KEY = yaw([0.6, 0.55, 0.55], TURN.moon)
 const ringMaterial = createBodyMaterial('metal', 3)
 ringMaterial.uniforms.uKeyDir.value.set(...HELMET_KEY).normalize()
 ringMaterial.uniforms.uKey.value = 0.45
 const helmetRing = new TorusGeometry(0.56, 0.075, 16, 64)
 
 function helmetFrame(p: number, s: BodyState) {
+  if (offStage(p, APPEARS.moon, s)) return
   const f = massFraction(human, yearsAt(p))
-  s.radius = HELMET_R * Math.cbrt(f)
+  s.radius = HELMET_R * Math.cbrt(f) * growIn(p, APPEARS.moon)
   s.heat = 1
   s.glow = 0.55 * emberGain(p)
   s.shed = 0.6
@@ -160,42 +163,66 @@ const MOON_BURST = { count: 3000, reach: 12, color: [1, 0.55, 0.3] as [number, n
 const HELMET_BURST = { count: 1500, reach: 1.4, color: [1, 0.6, 0.35] as [number, number, number], brightness: 1, flash: 0.8, size: 0.012 }
 
 // Turned three-quarters away from the camera, drifting.
-const helmetFacing = add(HELMET, [1.5, 0.15, 0.45])
+const helmetFacing = add(HELMET, yaw([1.5, 0.15, 0.45], TURN.moon))
+// Lit from beside the opening camera, so the cooling dwarf reads as a sphere
+// while the last stars go out behind it (later it glows by itself).
+const opening = planeView(sessionSeed)
+const WD_KEY = opening.d.add(opening.side.multiplyScalar(0.6)).addScaledVector(opening.pole, 0.5).toArray()
+const NS_KEY = yaw([-0.75, 0.55, 0.35], TURN.neutronStar)
+const MOON_KEY = yaw([-0.6, 0.35, 0.7], TURN.moon)
 
-function openingShot(seed: number): Shot {
+/** Where the opening camera sits, seen from the white dwarf: along the galactic plane, so the Milky Way crosses the view. */
+function planeView(seed: number) {
   const rng = createRng(deriveSeed(seed, 'evaporates-camera'))
-  // Look along the galactic plane so the Milky Way band crosses the view.
   const { pole, u, v } = galacticPlane(seed)
   const lon = rng.range(0, Math.PI * 2)
-  const lift = rng.range(-0.04, 0.06)
+  const lift = rng.range(0.02, 0.08)
   const d = new Vector3(...u)
     .multiplyScalar(Math.cos(lon))
     .addScaledVector(new Vector3(...v), Math.sin(lon))
     .addScaledVector(new Vector3(...pole), lift)
     .normalize()
-  // Look past the white dwarf so it sits to one side and the sky fills the frame.
-  const side = new Vector3(...pole).cross(d).normalize().multiplyScalar(2.6)
-  const position = d.clone().multiplyScalar(13)
+  const side = new Vector3(...pole).cross(d).normalize()
+  return { d, side, pole: new Vector3(...pole) }
+}
+
+/** A view along the galactic plane, `distance` from the white dwarf, the star set to one side. */
+function planeShot(seed: number, at: number, distance: number, sideways: number): Shot {
+  const { d, side: across } = planeView(seed)
+  const side = across.multiplyScalar(sideways)
+  const position = d.clone().multiplyScalar(distance)
   return {
-    at: CH.today,
-    target: add(WD, [side.x, side.y + 0.6, side.z]),
+    at,
+    target: add(WD, [side.x, side.y + 0.1 * distance, side.z]),
     position: add(WD, [position.x, position.y, position.z]),
     minDistance: 2,
-    maxDistance: 80,
+    maxDistance: 120,
   }
 }
 
+const HELMET_VIEW = yaw([0.8, 0.35, 1.3], TURN.moon)
+
 const SHOTS: Shot[] = [
-  openingShot(sessionSeed),
-  { at: CH.glow, target: BH, position: add(BH, [2.6, 1.1, 6.4]), minDistance: 1.6, maxDistance: 80 },
-  { at: 0.27, target: BH, position: add(BH, [1.3, 0.5, 3.1]), minDistance: 0.4, maxDistance: 80 },
-  { at: CH.neutronStar, target: NS, position: add(NS, [2.4, 1.0, 6.0]), minDistance: 1.4, maxDistance: 80 },
-  { at: 0.36, target: NS, position: add(NS, [0.75, 0.3, 1.8]), minDistance: 0.2, maxDistance: 80 },
-  { at: CH.whiteDwarf, target: WD, position: add(WD, [-3.2, 1.2, 5.6]), minDistance: 1.4, maxDistance: 80 },
-  { at: CH.moon, target: MOON, position: add(MOON, [9, 3, 26]), minDistance: 9, maxDistance: 200 },
-  { at: CH.you, target: HELMET, position: add(HELMET, [0.8, 0.35, 1.3]), minDistance: 0.5, maxDistance: 60 },
+  // Close on the newborn white dwarf inside its nebula, then back to see the
+  // sky, then in again as the stars die behind it.
+  planeShot(sessionSeed, CH.today, 10, 0.7),
+  planeShot(sessionSeed, 0.028, 16, 1.6),
+  planeShot(sessionSeed, 0.075, 6.5, 0.3),
+  // Swings round as the ember lights, so the dwarf's dark side is never seen unlit.
+  { at: 0.145, target: WD, position: add(WD, yaw([4.6, -0.9, 3.9], TURN.whiteDwarfGlow)), minDistance: 1.4, maxDistance: 80 },
+  { at: 0.205, target: BH, position: add(BH, yaw([2.6, 1.1, 6.4], TURN.blackHole)), minDistance: 1.6, maxDistance: 80 },
+  { at: 0.262, target: BH, position: add(BH, yaw([1.3, 0.5, 3.1], TURN.blackHole)), minDistance: 0.4, maxDistance: 80 },
+  // Each next glide starts while the last burst is still bright.
+  { at: 0.313, target: NS, position: add(NS, yaw([2.4, 1.0, 6.0], TURN.neutronStar)), minDistance: 1.4, maxDistance: 80 },
+  { at: 0.36, target: NS, position: add(NS, yaw([0.75, 0.3, 1.8], TURN.neutronStar)), minDistance: 0.2, maxDistance: 80 },
+  { at: 0.401, target: WD, position: add(WD, yaw([-3.2, 1.2, 5.6], TURN.whiteDwarfLast)), minDistance: 1.4, maxDistance: 80 },
+  { at: 0.522, target: MOON, position: add(MOON, yaw([9, 3, 26], TURN.moon)), minDistance: 9, maxDistance: 200 },
+  { at: CH.you, target: HELMET, position: add(HELMET, HELMET_VIEW), minDistance: 0.2, maxDistance: 60 },
+  // Closer as the helmet shrinks, so it stays the subject.
+  { at: 0.705, target: HELMET, position: add(HELMET, scale(HELMET_VIEW, 0.6)), minDistance: 0.2, maxDistance: 60 },
+  { at: 0.735, target: HELMET, position: add(HELMET, scale(HELMET_VIEW, 0.4)), minDistance: 0.2, maxDistance: 60 },
   {
-    at: CH.halo,
+    at: 0.761,
     target: HALO_CENTER,
     position: add(HALO_CENTER, [HALO_RADIUS * 1.6, HALO_RADIUS * 0.7, HALO_RADIUS * 2.2]),
     minDistance: 100,
@@ -209,7 +236,12 @@ const expansion = integrateExpansion(lambdaCdm(), { untilGyr: 300, steps: 3000 }
 /** Distant galaxies, kept at infinity by following the camera. Units are Mpc. */
 function DistantGalaxies() {
   const galaxies = useMemo(() => makeCosmicWeb(sessionSeed), [])
-  const material = useMemo(() => createDeepFieldMaterial(sessionSeed), [])
+  const material = useMemo(() => {
+    const m = createDeepFieldMaterial(sessionSeed)
+    // Larger than true size so the distant galaxies read on a phone.
+    m.uniforms.uSizeScale.value = 1.8
+    return m
+  }, [])
   const group = useRef<Group>(null)
   useEffect(
     () => () => {
@@ -235,20 +267,29 @@ function DistantGalaxies() {
 }
 
 function Scene() {
+  const noise = useMemo(() => createNoiseTexture(deriveSeed(sessionSeed, 'evaporates-noise')), [])
   const sky = useMemo(() => createSkyMaterial(), [])
-  useEffect(() => () => sky.dispose(), [sky])
-  useShots(SHOTS)
+  const band = useMemo(() => createBandMaterial(noise), [noise])
+  useEffect(
+    () => () => {
+      for (const m of [sky, band]) m.dispose()
+      noise.dispose()
+    },
+    [sky, band, noise],
+  )
+  useDirector(SHOTS)
 
   return (
     <>
-      <Sky seed={sessionSeed} material={sky} emberGain={emberGain} />
+      <Sky seed={sessionSeed} material={sky} band={band} emberGain={emberGain} />
       <DistantGalaxies />
+      <Nebula seed={sessionSeed} center={WD} noise={noise} />
       <Body
         kind="white-dwarf"
         seed={deriveSeed(sessionSeed, 'wd')}
         position={WD}
         frame={whiteDwarfFrame}
-        keyDir={[0.75, 0.55, 0.3]}
+        keyDir={WD_KEY}
         keyLight={0.35}
         glowProfile={WD_GLOW}
         shed={WD_SHED}
@@ -268,7 +309,7 @@ function Scene() {
         seed={deriveSeed(sessionSeed, 'ns')}
         position={NS}
         frame={neutronStarFrame}
-        keyDir={[-0.75, 0.55, 0.35]}
+        keyDir={NS_KEY}
         keyLight={0.4}
         glowProfile={NS_GLOW}
         shed={NS_SHED}
@@ -279,7 +320,7 @@ function Scene() {
         seed={deriveSeed(sessionSeed, 'moon')}
         position={MOON}
         frame={moonFrame}
-        keyDir={[-0.6, 0.35, 0.7]}
+        keyDir={MOON_KEY}
         keyLight={0.4}
         glowProfile={MOON_GLOW}
         shed={MOON_SHED}
@@ -300,129 +341,37 @@ function Scene() {
       >
         <mesh geometry={helmetRing} material={ringMaterial} position={[0, -0.8, 0]} rotation={[Math.PI / 2, 0, 0]} />
       </Body>
-      <Halo seed={sessionSeed} visibleFrom={CH.halo - 0.01} center={HALO_CENTER} />
+      <Halo seed={sessionSeed} visibleFrom={0.758} center={HALO_CENTER} />
       <CinematicEffects bloom={1.0} bloomThreshold={0.1} vignette={0.6} />
     </>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Readouts: time, and the object we are watching.
-
-function focusReadouts(p: number, y: number): Readout[] {
-  if (p < CH.glow) {
-    return [
-      { label: 'White dwarf mass', value: formatMass(whiteDwarf.m0) },
-      { label: 'Surface temperature', value: formatTemperature(whiteDwarfSurfaceT(y)) },
-      { label: 'Size', value: formatSize(2 * whiteDwarfRadius) },
-    ]
-  }
-  if (p < CH.neutronStar) {
-    const f = massFraction(blackHole, y)
-    return [
-      { label: 'Black hole mass', value: formatMass(blackHole.m0 * f) },
-      { label: 'Glow temperature', value: f > 0 ? formatTemperature(glowTemperature.blackHole(f)) : 'None' },
-      { label: 'Size', value: formatSize(2 * blackHoleRadius * f) },
-    ]
-  }
-  if (p < CH.whiteDwarf) {
-    const f = massFraction(neutronStar, y)
-    return [
-      { label: 'Neutron star mass', value: formatMass(neutronStar.m0 * f) },
-      { label: 'Glow temperature', value: f > 0 ? formatTemperature(glowTemperature.neutronStar(f)) : 'None' },
-      // In the paper's uniform-density model the radius shrinks in step with the mass.
-      { label: 'Size', value: formatSize(2 * neutronStarRadius * f) },
-    ]
-  }
-  if (p < CH.moon) {
-    const f = massFraction(whiteDwarf, y)
-    return [
-      { label: 'White dwarf mass', value: formatMass(whiteDwarf.m0 * f) },
-      { label: 'Glow temperature', value: f > 0 ? formatTemperature(glowTemperature.whiteDwarf(f)) : 'None' },
-      { label: 'Size', value: formatSize(2 * whiteDwarfRadius * Math.cbrt(f)) },
-    ]
-  }
-  if (p < CH.you) {
-    const f = massFraction(moon, y)
-    return [
-      { label: 'Moon mass', value: formatMass(moon.m0 * f) },
-      { label: 'Glow temperature', value: f > 0 ? formatTemperature(glowTemperature.moon(f)) : 'None' },
-      { label: 'Size', value: formatSize(2 * moonRadius * Math.cbrt(f)) },
-    ]
-  }
-  if (p < CH.halo) {
-    const f = massFraction(human, y)
-    return [
-      { label: 'Body mass', value: formatMass(human.m0 * f) },
-      { label: 'Glow temperature', value: f > 0 ? formatTemperature(glowTemperature.human(f)) : 'None' },
-      { label: 'Height', value: formatSize(humanHeight * Math.cbrt(f)) },
-    ]
-  }
-  const f = haloModel(sessionSeed).massLeft(logYearsAt(p))
-  const left = f > 1e-6 ? f : 0
-  return [
-    { label: 'Dark matter mass', value: formatMass(halo.m0 * left) },
-    { label: 'Glow temperature', value: left > 0 ? formatTemperature(glowTemperature.halo(left)) : 'None' },
-    { label: 'Size', value: left > 0 ? formatSize(2 * halo.radius) : 'Gone' },
-  ]
-}
-
 const scenario: Scenario = {
   durationSeconds: 110,
   chapters: [
-    {
-      at: CH.today,
-      title: 'Today',
-      caption: 'The universe today, seen from a random spot in a galaxy. Beside us floats a white dwarf, the hot core left behind by a dead star.',
-    },
-    {
-      at: CH.starsOut,
-      title: 'The stars go out',
-      caption: 'Over 100 trillion years every star burns out, and the white dwarf cools until it is dark. Distant galaxies drift out of sight.',
-    },
-    {
-      at: CH.glow,
-      title: 'Space itself glows',
-      caption: 'In 2023 three physicists proposed that the curved space around any mass slowly makes particles, so every object leaks away. That glow is really faint radio waves, shown here in red.',
-    },
-    {
-      at: CH.blackHole,
-      title: 'Black holes',
-      caption: 'Part of what a black hole makes falls back in, the rest escapes. As it shrinks it heats up and fades faster, and after about 10⁶⁷ years it is gone in a flash.',
-    },
-    {
-      at: CH.neutronStar,
-      title: 'Neutron stars',
-      caption: 'A neutron star packs 1.4 Suns into a ball 26 km wide. After about 10⁶⁸ years, down to a tenth of a Sun, it explodes.',
-    },
-    {
-      at: CH.whiteDwarf,
-      title: 'The last dead stars',
-      caption: 'Our white dwarf, now a cold black dwarf, is the toughest kind of dead star. It lasts about 10⁷⁸ years, then it too becomes unstable and blows apart.',
-    },
-    {
-      at: CH.moon,
-      title: 'The Moon',
-      caption: 'Thinner things go slower. Rock lasts about 10⁹⁰ years, so the Moon and every planet quietly glow themselves away.',
-    },
-    {
-      at: CH.you,
-      title: 'You',
-      caption: 'Anything as dense as water lasts about 10⁹⁰ years, and that includes a human body. Nothing, not even you, is permanent.',
-    },
-    {
-      at: CH.halo,
-      title: 'Dark matter',
-      caption: 'Last to go are the vast clouds of dark matter that once held galaxy clusters together. Their dense middles go first, the outskirts after about 10¹³⁵ years.',
-    },
-    {
-      at: CH.nothing,
-      title: 'Nothing left',
-      caption: 'No object of any kind remains. This idea is disputed: several published rebuttals argue that unchanging gravity cannot create particles at all.',
-    },
+    { at: CH.today, title: 'Today', fact: 'Everything that exists may slowly evaporate.' },
+    // Red dwarfs live up to ~1e13 yr; star formation ends by ~1e14 yr (Adams & Laughlin 1997).
+    { at: CH.starsOut, title: 'The stars go out', fact: 'The last star dies in 100 trillion years.' },
+    // Wondrak, van Suijlekom & Falcke 2023: curvature alone makes particle pairs.
+    { at: CH.glow, title: 'Space itself glows', fact: 'Bent space makes particles out of nothing.' },
+    { at: CH.blackHole, title: 'Black holes', fact: 'Black holes last 10⁶⁷ years, then flash.' },
+    // 1.44 Suns in a 12.8 km radius is ~3e17 kg/m^3: 5 ml weighs ~1.6e12 kg.
+    { at: CH.neutronStar, title: 'Neutron stars', fact: 'A teaspoon of it weighs a billion tonnes.' },
+    // 3.3e78 yr against 1e67 yr for a stellar black hole (Falcke+ 2025).
+    { at: CH.whiteDwarf, title: 'The last dead stars', fact: 'White dwarfs outlive small black holes 300 billion times.' },
+    // ~1e90 yr against ~1e67 yr for a stellar black hole: thinner things
+    // evaporate more slowly. Supermassive ones (~1e96 yr) still outlast it.
+    { at: CH.moon, title: 'The Moon', fact: 'The Moon outlives star-sized black holes.' },
+    { at: CH.you, title: 'You', fact: 'Your body would glow away in 10⁹⁰ years.' },
+    { at: CH.halo, title: 'Dark matter', fact: 'Dark matter is the very last to go.' },
+    // Several published rebuttals argue a static field cannot create particles.
+    { at: CH.nothing, title: 'Nothing left', fact: 'Many physicists doubt this ever happens.' },
   ],
-  readouts: (p) => [{ label: 'Time from now', value: formatTime(yearsAt(p)) }, ...focusReadouts(p, yearsAt(p))],
+  clock: (p) => formatTime(yearsAt(p)),
+  sound,
   Scene,
+  preview: { from: 0.258, to: 0.3125 },
 }
 
 export default scenario

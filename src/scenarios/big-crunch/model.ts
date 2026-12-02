@@ -225,8 +225,8 @@ export type CosmicState = {
 // merger gets a little more screen time than a strictly linear clock.
 const EXPANSION_KEYS = [
   [0, 0],
-  [0.035, 2.5e9],
-  [0.11, 6.5e9],
+  [0.03, 2.5e9],
+  [0.13, 6.5e9],
   [EXPANSION_END, facts.backToTodayYears],
 ] as const
 const expansionYears = keyframes(EXPANSION_KEYS)

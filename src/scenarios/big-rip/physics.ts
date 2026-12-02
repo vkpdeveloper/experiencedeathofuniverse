@@ -113,8 +113,10 @@ export const LOG_NOW = L(ripGyr * GYR)
 export const P_PLANCK = 0.995
 
 const logSecondsLeft = keyframes([
+  // The opening lingers near today so the galaxy is seen turning (~1 turn).
   [0, LOG_NOW],
-  [0.07, L(21 * GYR)],
+  [0.05, L(22.3 * GYR)],
+  [0.1, L(19 * GYR)],
   [0.2, L(3 * GYR)],
   [0.36, L(200 * MYR)],
   [0.5, L(3 * MYR)],
@@ -127,6 +129,9 @@ const logSecondsLeft = keyframes([
   [0.76, L(15 * 60)],
   [0.78, L(8 * 60)],
   [0.79, 0],
+  // Nothing comes apart between the Earth's core and the hydrogen bonds of
+  // water, so that stretch is short.
+  [0.812, -13.2],
   [0.84, -14],
   [0.865, -14.9],
   [0.89, -16.2],
@@ -284,6 +289,8 @@ export const earthTemperature = (rFraction: number) => geotherm((1 - rFraction) 
 export const OH_BOND = 0.9584e-10 / BOHR
 export const HOH_ANGLE = (104.45 * Math.PI) / 180
 export const BOND_UNBIND = unbindAt(1 / (c * 365_700))
+/** Hydrogen bonds between neighbouring molecules: the O···O stretch of liquid water at ~200 cm^-1. */
+export const HBOND_UNBIND = unbindAt(1 / (c * 20_000))
 /** Bohr period 1.52e-16 s scales as n³ / Z_eff² (Clementi-Raimondi Z_eff: O 1s 7.66, O 2p 4.45). */
 const BOHR_PERIOD = 1.52e-16
 export const H_ELECTRON_UNBIND = unbindAt(BOHR_PERIOD)
@@ -296,21 +303,3 @@ export const NUCLEUS_UNBIND = unbindAt((2 * Math.PI * 3.0 * FERMI) / (0.26 * c))
 /** A proton's quarks: light crossing time of 0.84 fm. Speculative: confinement physics is unknown here. */
 export const PROTON_UNBIND = unbindAt((2 * Math.PI * 0.84 * FERMI) / c)
 
-const galaxyEdge = unbindAt(galaxyPeriod(20))
-const galaxyCore = unbindAt(galaxyPeriod(0.02))
-
-/** What is coming apart at a given number of seconds before the rip. */
-export function comingApart(dt: number) {
-  if (dt < planckTime) return 'Space itself'
-  if (dt < PROTON_UNBIND * 0.3) return 'Nothing left to tear'
-  if (dt < NUCLEUS_UNBIND * 0.3) return 'Protons and neutrons'
-  if (dt < NUCLEUS_UNBIND * 1.6) return 'Atomic nuclei'
-  if (dt <= O_VALENCE_UNBIND * 1.3) return 'Atoms'
-  if (dt < BOND_UNBIND * 2.5) return 'Molecules'
-  if (dt < 10 ** earthUnbindLog[EARTH_SAMPLES] * 1.02 && dt > 10 ** earthUnbindLog[0] * 0.95) return 'The Earth'
-  if (dt < unbindAt(MOON.period) * 1.3 && dt > unbindAt(MOON.period) * 0.7) return "The Moon's orbit"
-  if (dt < unbindAt(PLANETS[7].period) * 1.1 && dt > unbindAt(PLANETS[0].period) * 0.8) return 'Planet orbits'
-  if (dt < galaxyEdge && dt > galaxyCore) return 'Galaxies'
-  if (dt < unbindAt(clusterPeriod(2.4)) && dt > unbindAt(clusterPeriod(0.08))) return 'Galaxy clusters'
-  return dt > unbindAt(clusterPeriod(2.4)) ? 'Nothing yet' : 'Nothing right now'
-}

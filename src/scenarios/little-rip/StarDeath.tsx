@@ -130,6 +130,7 @@ export function StarDeath() {
     res.points.uniforms.uOpacity.value = o
     res.trails.uniforms.uOpacity.value = o
     res.points.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
+    res.points.uniforms.uPixelRatio.value = state.viewport.dpr
   })
 
   return (

@@ -14,7 +14,10 @@ import { AGE_NOW_YEARS } from './physics'
 // last up to ~10^13-10^14 years (Laughlin, Bodenheimer & Adams 1997; Dyson 1979).
 // Dead stars become fading remnants; from ~10^15 years close encounters fling
 // most of them out of the galaxy and drop the rest into the central black hole
-// (~10^19 years, Dyson 1979).
+// (~10^19 years, Dyson 1979). Meanwhile, rare collisions still make light:
+// brown dwarfs merging into new red dwarfs and white dwarfs merging into
+// supernovae (Adams & Laughlin 1997). Their rate here is hugely exaggerated so
+// the dark, dissolving galaxy keeps sparkling.
 
 /** log10 main-sequence lifetime (years) against surface temperature (K). */
 const logLifetime = keyframes([
@@ -48,6 +51,8 @@ function buildGalaxy() {
   const rng = createRng(deriveSeed(sessionSeed, 'ccc-home-fates'))
   const death = new Float32Array(cloud.count)
   const fate = new Float32Array(cloud.count)
+  // (log10 age of a collision flare, 1 = new red dwarf / 2 = supernova), or 0.
+  const flare = new Float32Array(cloud.count * 2)
   for (let i = 0; i < cloud.count; i++) {
     let remaining: number
     if (cloud.kinds[i] === 0) {
@@ -61,6 +66,10 @@ function buildGalaxy() {
     death[i] = Math.log10(AGE_NOW_YEARS + remaining)
     // ~90% evaporate out of the galaxy, the rest sink into the centre.
     fate[i] = rng.next() < 0.9 ? rng.range(2, 14) : -1
+    if (rng.next() < 0.14) {
+      flare[i * 2] = rng.range(14.1, 19.4)
+      flare[i * 2 + 1] = rng.next() < 0.12 ? 2 : 1
+    }
   }
   const g = new BufferGeometry()
   g.setAttribute('position', new BufferAttribute(cloud.positions, 3))
@@ -68,6 +77,7 @@ function buildGalaxy() {
   g.setAttribute('size', new BufferAttribute(cloud.sizes, 1))
   g.setAttribute('death', new BufferAttribute(death, 1))
   g.setAttribute('fate', new BufferAttribute(fate, 1))
+  g.setAttribute('flare', new BufferAttribute(flare, 2))
   return g
 }
 
@@ -76,14 +86,17 @@ function createMaterial() {
     uniforms: {
       uLogT: { value: 10 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       attribute float size;
       attribute vec3 color;
       attribute float death;
       attribute float fate;
+      attribute vec2 flare;
       uniform float uLogT;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec3 vColor;
       varying float vDim;
       void main() {
@@ -92,20 +105,27 @@ function createMaterial() {
         float giant = smoothstep(death - 0.04, death, uLogT) * (1.0 - dead);
         float peak = max(max(color.r, color.g), color.b);
         vec3 alive = mix(color * 1.5, vec3(1.0, 0.5, 0.22) * peak * 3.2, giant);
-        // White dwarf remnant, cooling and fading toward black.
+        // White dwarf remnant, cooling toward black. Real black dwarfs are
+        // invisible; these embers are kept far brighter so the dissolve reads.
         float cool = clamp((uLogT - death) / 2.5, 0.0, 1.0);
-        vec3 remnant = mix(vec3(0.62, 0.7, 1.0) * 1.1, vec3(1.0, 0.32, 0.1) * 0.8, cool);
-        remnant *= 1.0 - smoothstep(18.0, 19.5, uLogT);
+        vec3 remnant = mix(vec3(0.62, 0.7, 1.0) * 1.3, vec3(1.0, 0.3, 0.08) * 2.4, cool);
+        remnant *= 1.0 - smoothstep(19.2, 19.9, uLogT);
         vColor = mix(alive, remnant, dead);
+        float f = flare.y > 0.0 ? exp(-abs(uLogT - flare.x) / 0.09) : 0.0;
+        vColor += (flare.y > 1.5 ? vec3(0.75, 0.85, 1.0) * 14.0 : vec3(1.0, 0.42, 0.12) * 5.0) * f;
 
         float s = smoothstep(14.5, 19.5, uLogT);
         vec3 p = fate > 0.0 ? position * (1.0 + fate * s * s) : position * (1.0 - s);
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z;
-        vDim = clamp(px / 1.2, 0.0, 1.0);
+        // Minimum 1.2 CSS px; smaller stars dim instead of growing (flux conserved).
+        // Dead stars keep a larger minimum (exaggerated) so the dispersing cloud reads.
+        float minPx = (1.2 + 1.0 * dead) * uPixelRatio;
+        vDim = clamp(px / minPx, 0.0, 1.0);
         vDim *= vDim;
-        gl_PointSize = max(px, 1.2);
+        gl_PointSize = max(px, minPx) * (1.0 + (flare.y > 1.5 ? 5.0 : 2.0) * f);
+        vDim = max(vDim, f);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -140,8 +160,18 @@ export function HomeGalaxy() {
   useFrame((state) => {
     material.uniforms.uLogT.value = frame.logAge
     material.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
-    if (points.current) points.current.visible = frame.logAge < 19.6
+    material.uniforms.uPixelRatio.value = state.viewport.dpr
+    const m = points.current
+    if (!m) return
+    m.visible = frame.logAge < 19.9
+    // A slow, steady spin so the disc is never still. The real galaxy turns
+    // once per ~230 Myr, far too fast to show at these time steps.
+    m.rotation.y = -7 * frame.p
   })
 
-  return <points geometry={geometry} material={material} ref={points} frustumCulled={false} rotation={[0.35, 0.4, 0.1]} />
+  return (
+    <group rotation={[0.35, 0.4, 0.1]}>
+      <points geometry={geometry} material={material} ref={points} frustumCulled={false} />
+    </group>
+  )
 }

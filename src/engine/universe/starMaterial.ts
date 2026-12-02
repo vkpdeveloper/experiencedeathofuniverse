@@ -4,6 +4,7 @@ import { AdditiveBlending, ShaderMaterial } from 'three'
  * Soft, physically-coloured star points. Attributes: `position`, `color`
  * (linear RGB, may exceed 1 for bloom) and `size` (world-space diameter).
  * Uniforms are plain numbers so scenes can animate them in useFrame.
+ * StarCloudPoints keeps uViewportHeight and uPixelRatio in sync.
  * Copy and extend this shader when a scene needs per-star motion.
  */
 export function createStarMaterial({ opacity = 1, sizeScale = 1, minPixels = 1.2 } = {}) {
@@ -13,6 +14,7 @@ export function createStarMaterial({ opacity = 1, sizeScale = 1, minPixels = 1.2
       uSizeScale: { value: sizeScale },
       uMinPixels: { value: minPixels },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       attribute float size;
@@ -20,6 +22,7 @@ export function createStarMaterial({ opacity = 1, sizeScale = 1, minPixels = 1.2
       uniform float uSizeScale;
       uniform float uMinPixels;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec3 vColor;
       varying float vDim;
       void main() {
@@ -28,9 +31,11 @@ export function createStarMaterial({ opacity = 1, sizeScale = 1, minPixels = 1.2
         float px = size * uSizeScale * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z;
         // Stars smaller than a pixel keep a minimum size but lose brightness,
         // which conserves flux instead of making distant stars look bigger.
-        vDim = clamp(px / uMinPixels, 0.0, 1.0);
+        // uMinPixels is in CSS pixels, so stars look the same on 1x and 3x screens.
+        float minPx = uMinPixels * uPixelRatio;
+        vDim = clamp(px / minPx, 0.0, 1.0);
         vDim *= vDim;
-        gl_PointSize = max(px, uMinPixels);
+        gl_PointSize = max(px, minPx);
         vColor = color;
       }
     `,

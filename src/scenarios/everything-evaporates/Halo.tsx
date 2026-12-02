@@ -79,7 +79,7 @@ function buildHalo(seed: number): HaloModel {
     positions.set(p, i * 3)
     // tau ~ rho^-1.5, normalised so the halo's mean density gives 1e135 yr.
     logTaus[i] = Math.log10(halo.tau) - 1.5 * Math.log10(contrast) + rng.normal() * 0.15
-    brightness[i] = Math.min(2.2, 0.35 + 0.25 * Math.log10(1 + contrast)) * rng.range(0.6, 1.2)
+    brightness[i] = Math.min(2.2, 0.6 + 0.25 * Math.log10(1 + contrast)) * rng.range(0.6, 1.2)
     sizes[i] = rng.range(1.5, 4.5)
   }
 
@@ -146,9 +146,13 @@ const material = () =>
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
-        float left = exp(-pow(10.0, clamp(uLogYears - logTau, -30.0, 3.0)));
-        vLight = brightness * left * uGain;
-        gl_PointSize = size * uPixelRatio * (0.6 + 0.4 * left);
+        float x = uLogYears - logTau;
+        float left = exp(-pow(10.0, clamp(x, -30.0, 3.0)));
+        // Each clump flares briefly as its last mass goes, so a bright front
+        // sweeps outward as the halo empties from the middle.
+        float flare = exp(-pow((x - 0.25) / 0.12, 2.0)) * 2.5;
+        vLight = brightness * (left + flare) * uGain;
+        gl_PointSize = size * uPixelRatio * (0.6 + 0.4 * left + 0.5 * flare);
         #include <logdepthbuf_vertex>
       }
     `,
@@ -183,7 +187,7 @@ export function Halo({ seed, visibleFrom, center }: { seed: number; visibleFrom:
     const gain = smoothstep(visibleFrom, visibleFrom + 0.025, p)
     if (points.current) points.current.visible = gain > 0
     mat.uniforms.uLogYears.value = logYearsAt(p)
-    mat.uniforms.uGain.value = gain * 0.16
+    mat.uniforms.uGain.value = gain * 0.22
     emberColor(1, mat.uniforms.uColor.value)
     mat.uniforms.uPixelRatio.value = state.viewport.dpr
   })

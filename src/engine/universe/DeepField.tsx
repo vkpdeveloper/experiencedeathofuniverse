@@ -22,6 +22,7 @@ export type DeepFieldUniforms = {
   /** Galaxies further than this (scene units, after expansion) fade out. */
   uFadeDistance: { value: number }
   uViewportHeight: { value: number }
+  uPixelRatio: { value: number }
 }
 
 /** Builds the material so a scene can keep a reference and animate uniforms. */
@@ -33,6 +34,7 @@ export function createDeepFieldMaterial(seed: number) {
     uSizeScale: { value: 1 },
     uFadeDistance: { value: 320 },
     uViewportHeight: { value: 1000 },
+    uPixelRatio: { value: 1 },
   }
   return new ShaderMaterial({
     uniforms: { ...uniforms, uAtlas: { value: createGalaxyAtlas(seed) } },
@@ -47,6 +49,7 @@ export function createDeepFieldMaterial(seed: number) {
       uniform float uSizeScale;
       uniform float uFadeDistance;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying float vLight;
       void main() {
@@ -55,9 +58,9 @@ export function createDeepFieldMaterial(seed: number) {
         float dist = length(mv.xyz);
         float worldSize = gSize * uSizeScale;
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
-        // Keep at least ~1.6 px. Unresolved galaxies dim with their size, but on a
+        // Keep at least ~1.6 CSS px. Unresolved galaxies dim with their size, but on a
         // compressed curve, like a long exposure, so the deep field stays visible.
-        float minPx = 1.6;
+        float minPx = 1.6 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vec2 corner = position.xy;
@@ -121,6 +124,8 @@ export function DeepField({ galaxies, material, ...props }: Props) {
 
   useFrame((state) => {
     material.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
+    // Scenes may pass their own copy of this shader, without this uniform.
+    if (material.uniforms.uPixelRatio) material.uniforms.uPixelRatio.value = state.viewport.dpr
   })
 
   return <mesh geometry={geometry} material={material} frustumCulled={false} {...props} />

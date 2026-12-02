@@ -1,9 +1,9 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { type Group, type Mesh, type Points, Vector3 } from 'three'
 import { clamp, keyframes, smoothstep } from '../../engine/mapping'
 import { relativeLuminance } from '../../engine/physics/blackbody'
-import { formatTemperature, formatYears, powerOfTen } from '../../engine/physics/format'
+import { formatYears, powerOfTen } from '../../engine/physics/format'
 import { createRng, deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
 import { getProgress } from '../../engine/timeline'
@@ -15,29 +15,17 @@ import { Effects } from './Effects'
 import { createGalaxyMaterial } from './galaxies'
 import { brightnessSlope, screenBrightness } from './light'
 import { buildLocalGroup } from './localGroup'
-import { cosmicState, facts, progressAtTemperature, progressAtYearsFromNow, T_CMB } from './model'
+import { at, CRUSH_START, STAR_PHASE } from './moments'
+import { cosmicState } from './model'
 import { createSkyMaterial, Sky } from './Sky'
+import { soundtrack } from './sound'
 import { createStar, createStarSea } from './star'
 
 /** The close-up star is drawn this many scene units per stellar radius. */
 const STAR_SCALE = 0.01
-const STAR_PHASE = 0.415
-
-/** Timeline moments, placed where the physics puts them. */
-const at = {
-  accelerationEnds: progressAtYearsFromNow(facts.accelerationEndsYears),
-  turnaround: progressAtYearsFromNow(facts.turnaroundYears),
-  fallingBack: progressAtYearsFromNow(facts.turnaroundYears + 2.2e9),
-  clustersMerge: progressAtTemperature(T_CMB / 0.2),
-  freezing: progressAtTemperature(273.15),
-  sunSurface: progressAtTemperature(5772),
-  matterBreaks: progressAtTemperature(1e6),
-  quarks: progressAtTemperature(1.7e12),
-  end: progressAtTemperature(1.9e15),
-}
-
 function Scene() {
-  const web = useMemo(() => makeCosmicWeb(sessionSeed), [])
+  // Real galaxy density (~0.01 per cubic Mpc, bright galaxies) in a 100 Mpc ball.
+  const web = useMemo(() => makeCosmicWeb(sessionSeed, { count: 40_000, radius: 100 }), [])
   const galaxies = useMemo(() => createGalaxyMaterial(sessionSeed, web), [web])
   const local = useMemo(() => buildLocalGroup(sessionSeed), [])
   const skyMaterial = useMemo(() => createSkyMaterial(), [])
@@ -58,26 +46,47 @@ function Scene() {
     [star, sea],
   )
 
+  // A portrait screen is narrow, so the merger is shot from farther back there.
+  const portrait = useThree((s) => s.size.width < s.size.height)
   const shots = useMemo<Shot[]>(() => {
-    // Look down at an angle onto the plane of Andromeda's orbit.
-    const normal = new Vector3().crossVectors(local.side, local.direction).normalize()
+    const { direction, side } = local
+    // Looking down at an angle onto the plane of Andromeda's orbit.
+    const normal = new Vector3().crossVectors(side, direction).normalize()
     if (normal.y < 0) normal.negate()
-    // Wide while Andromeda falls in, then close for the collision.
-    const infallTarget = local.direction.clone().multiplyScalar(0.2).addScaledVector(local.side, 0.07)
-    const infallCamera = infallTarget.clone().addScaledVector(normal, 0.62).addScaledVector(local.side, 0.1)
-    const mergerTarget = local.side.clone().multiplyScalar(0.03)
-    const mergerCamera = mergerTarget.clone().addScaledVector(normal, 0.21).addScaledVector(local.side, 0.05)
+    // Behind and above our galaxy, looking past its core toward Andromeda as it
+    // falls in: the Milky Way sits mid-frame, Andromeda above it. The target stays
+    // near our galaxy so it stays in view through the glides in and out.
+    const homeCamera = direction.clone().multiplyScalar(-0.05).add(new Vector3(0, 0.017, 0))
+    const homeTarget = direction.clone().multiplyScalar(0.012)
+    // The merger is shot around the pair's midpoint (see `following` below), from
+    // the side that puts their widest separation (orbit phase ~2.4, see
+    // localGroup.ts) along the screen's height, so both fit a phone too.
+    const widest = direction.clone().multiplyScalar(Math.cos(2.4)).addScaledVector(side, Math.sin(2.4))
+    const mergerDistance = portrait ? 0.2 : 0.14
+    const mergerCamera = widest
+      .multiplyScalar(-mergerDistance * Math.cos(0.9))
+      .addScaledVector(normal, mergerDistance * Math.sin(0.9))
     return [
-      { at: 0, target: [0, 0, 0], position: [0.017, 0.011, 0.038], minDistance: 0.003, maxDistance: 80 },
-      { at: 0.035, target: infallTarget.toArray(), position: infallCamera.toArray(), minDistance: 0.003, maxDistance: 80 },
-      { at: 0.058, target: mergerTarget.toArray(), position: mergerCamera.toArray(), minDistance: 0.003, maxDistance: 80 },
-      { at: 0.115, target: [0, 0, 0], position: [13, 6, 21], minDistance: 0.5, maxDistance: 500 },
-      { at: 0.3, target: [0, 0, 0], position: [0.03, 0.012, 0.06], minDistance: 0.003, maxDistance: 60 },
+      { at: 0, target: [0, 0, 0], position: [0.009, 0.007, 0.021], minDistance: 0.003, maxDistance: 80 },
+      { at: 0.03, target: homeTarget.toArray(), position: homeCamera.toArray(), minDistance: 0.003, maxDistance: 80 },
+      { at: 0.056, target: [0, 0, 0], position: mergerCamera.toArray(), minDistance: 0.003, maxDistance: 80 },
+      // Closing in on the newborn elliptical.
+      {
+        at: 0.1,
+        target: [0, 0, 0],
+        position: mergerCamera.clone().setLength(portrait ? 0.07 : 0.05).toArray(),
+        minDistance: 0.003,
+        maxDistance: 80,
+      },
+      // Pull far out to see the whole web breathe: it swells, stops and falls back.
+      // Colours stay what we see from home (the Milky Way, at the centre).
+      { at: 0.13, target: [0, 0, 0], position: [105, 55, 230], minDistance: 0.5, maxDistance: 1500 },
+      { at: 0.3, target: [0, 0, 0], position: [0.017, 0.008, 0.033], minDistance: 0.003, maxDistance: 60 },
       { at: STAR_PHASE, target: [0, 0, 0], position: [0.024, 0.009, 0.05], minDistance: 0.013, maxDistance: 1 },
       { at: 0.62, target: [0, 0, 0], position: [-0.036, 0.016, 0.04], minDistance: 0.013, maxDistance: 1 },
       { at: 0.8, target: [0, 0, 0], position: [0.01, 0.05, -0.03], minDistance: 0.013, maxDistance: 1 },
     ]
-  }, [local])
+  }, [local, portrait])
   useShots(shots)
 
   const deepGroup = useRef<Group>(null)
@@ -86,9 +95,11 @@ function Scene() {
   const starMesh = useRef<Mesh>(null)
   const skyGroup = useRef<Group>(null)
   const glow = useRef(0)
+  const controls = useThree((s) => s.controls) as { autoRotateSpeed: number } | null
 
   useFrame((state) => {
     const p = getProgress()
+    if (controls) controls.autoRotateSpeed = driftAt(p)
     const s = cosmicState(p)
     const sky = s.temperature
     const skyBrightness = screenBrightness(sky)
@@ -102,10 +113,21 @@ function Scene() {
     if (galaxyFade > 0) {
       galaxies.update(s)
       const u = galaxies.material.uniforms
-      u.uOpacity.value = galaxyFade
+      // Brighter in the wide view so the far, dimmed galaxies read (exaggerated).
+      u.uOpacity.value = galaxyFade * (1 + 1.5 * wideView(p))
       u.uSizeScale.value = webSize(p)
+      // From outside the web, nothing should fade with distance from the camera.
+      u.uFadeDistance.value *= 1 + 50 * wideView(p)
       local.update(s.yearsFromNow)
-      local.material.uniforms.uOpacity.value = galaxyFade
+      // During the merger shot the pair is drawn around its midpoint, so both
+      // stay in frame as Andromeda swings past and back.
+      const lu = local.material.uniforms
+      const follow = following(p)
+      localPoints.current?.position.copy(local.centre).multiplyScalar(-0.5 * follow * (1 - lu.uMerge.value))
+      // Brighter up close so the tidal streams read (exaggerated).
+      lu.uOpacity.value = galaxyFade * (1 + 1.2 * follow)
+      lu.uViewportHeight.value = state.size.height * state.viewport.dpr
+      lu.uPixelRatio.value = state.viewport.dpr
     }
 
     // The sea of stars galaxies dissolve into. It fades like stars at dawn once
@@ -132,16 +154,23 @@ function Scene() {
     st.uSlope.value = clamp(brightnessSlope(look.temperature), 1.2, 6)
     st.uOpacity.value = starFade * look.opacity
     st.uBoil.value = look.boil
+    st.uHeated.value = look.heated
+    st.uSkyLogT.value = Math.log10(sky)
+    st.uSkyBrightness.value = skyBrightness
     st.uTime.value = time
 
     // The sky: the Big Bang's afterglow, heated by the collapse.
-    const iris = p < 0.985 ? 2 : 1 - (p - 0.985) / 0.015
+    const iris = p < CRUSH_START ? 2 : 1 - (p - CRUSH_START) / (1 - CRUSH_START)
     if (skyGroup.current) skyGroup.current.visible = skyBrightness > 0
     const k = skyMaterial.uniforms
     k.uLogT.value = Math.log10(sky)
-    k.uBrightness.value = skyBrightness
-    k.uSlope.value = clamp(brightnessSlope(sky), 3.2, 9)
+    k.uBrightness.value = skyBrightness * (1 + 0.2 * whiteHot(p))
+    // The white-hot sky shows little colour change, so its temperature
+    // ripples are shown with extra contrast there (exaggerated for form).
+    k.uSlope.value = Math.max(clamp(brightnessSlope(sky), 3.2, 9), 3.2 + 2.3 * whiteHot(p))
     k.uRipple.value = rippleAt(p)
+    k.uHue.value = 1 + 3 * whiteHot(p)
+    k.uFocus.value = smoothstep(0.778, 0.84, p)
     k.uZoom.value = 0.25 * Math.log2(1 / s.a)
     k.uFilaments.value = smoothstep(0.84, 0.95, p)
     k.uIris.value = iris
@@ -164,20 +193,47 @@ function Scene() {
   )
 }
 
-/** Galaxies are drawn larger in the wide view of the cosmic web so they read. */
+/**
+ * Galaxies are drawn larger in the wide view of the cosmic web so they read,
+ * kept large while the camera dives back in, and somewhat larger as they crowd
+ * in around us afterwards (exaggerated).
+ */
 const webSize = keyframes([
   [0, 1],
-  [0.11, 1],
-  [0.125, 22],
-  [0.29, 22],
-  [0.31, 1],
+  [0.108, 1],
+  [0.125, 10],
+  [0.31, 10],
+  [0.335, 4],
+  [0.41, 4],
 ])
+
+/** How fast the camera drifts round its target. Still while Andromeda falls in, faster in the web. */
+const driftAt = keyframes([
+  [0, 0.35],
+  [0.028, 0.35],
+  [0.032, 0],
+  [0.054, 0],
+  [0.058, 0.15],
+  [0.13, 0.15],
+  [0.14, 0.9],
+  [0.29, 0.9],
+  [0.31, 0.6],
+  [0.42, 0.6],
+  [0.45, 0.25],
+])
+
+const following = (p: number) => smoothstep(0.062, 0.078, p) * (1 - smoothstep(0.124, 0.132, p))
+
+const wideView = (p: number) => smoothstep(0.11, 0.125, p) * (1 - smoothstep(0.31, 0.33, p))
+
+const whiteHot = (p: number) => smoothstep(0.55, 0.6, p) * (1 - smoothstep(0.67, 0.73, p))
 
 /** Temperature ripples on the sky grow as the collapse gets more violent. */
 const rippleAt = keyframes([
   [0.42, 0.12],
-  [0.55, 0.13],
-  [0.62, 0.15],
+  [0.55, 0.14],
+  [0.6, 0.19],
+  [0.68, 0.17],
   [0.8, 0.15],
   [0.95, 0.19],
   [1, 0.22],
@@ -202,8 +258,8 @@ function starLook(starTemp: number, sky: number, skyBrightness: number) {
     brightness = screenBrightness(temperature) * (1 + 1.2 * smoothstep(0, 0.6, 1 - sky / temperature))
   } else {
     // Cooler than its surroundings: darker than the sky by its luminance ratio,
-    // on the eye's local-contrast scale.
-    brightness = skyBrightness * Math.sqrt(relativeLuminance(temperature, sky))
+    // so it shows as a black disc against the blazing sky.
+    brightness = skyBrightness * relativeLuminance(temperature, sky)
   }
   if (ignite > 0) {
     temperature *= 1 + 3 * ignite
@@ -215,6 +271,8 @@ function starLook(starTemp: number, sky: number, skyBrightness: number) {
     radius: swell * (1 + 6 * gone),
     opacity: 1 - gone,
     boil: smoothstep(0.8 * starTemp, 2 * starTemp, sky),
+    // How far the sky has heated the star's outer layers from outside.
+    heated: smoothstep(starTemp, 2.5 * starTemp, sky) * (1 - gone),
   }
 }
 
@@ -229,88 +287,23 @@ function formatTimeLeft(years: number) {
   return `${powerOfTen(seconds)} seconds`
 }
 
-function formatSize(a: number) {
-  if (a >= 0.1) return `${a.toFixed(2)}× today`
-  const fraction = 1 / a
-  return `1/${fraction < 1e6 ? Math.round(fraction).toLocaleString('en-US') : powerOfTen(fraction)} of today`
-}
-
-function formatRate(hubble: number) {
-  const sign = hubble < 0 ? '−' : ''
-  const magnitude = Math.abs(hubble)
-  const value = magnitude < 1e4 ? magnitude.toFixed(magnitude < 10 ? 1 : 0) : powerOfTen(magnitude)
-  return `${sign}${value} km/s per Mpc`
-}
-
-function formatSky(kelvin: number) {
-  const base = formatTemperature(kelvin)
-  if (kelvin < 150 || kelvin > 2000) return base
-  return `${base} (${Math.round(kelvin - 273.15)} °C)`
-}
-
 const scenario: Scenario = {
   durationSeconds: 110,
   chapters: [
-    {
-      at: 0,
-      title: 'Today',
-      caption: 'Our universe as it looks now, from a random corner of space. Galaxies are flying apart, faster and faster.',
-    },
-    {
-      at: at.accelerationEnds,
-      title: 'The push fades',
-      caption: 'Dark energy, the push that speeds up the expansion, keeps weakening. Nearby, our galaxy and Andromeda merge.',
-    },
-    {
-      at: at.turnaround,
-      title: 'The turning point',
-      caption: 'About 12 billion years from now the universe reaches its largest size, 1.7 times today. For a moment, nothing moves apart.',
-    },
-    {
-      at: at.fallingBack,
-      title: 'Falling back',
-      caption: 'Dark energy now pulls instead of pushing. Galaxies fall back toward us, and their light shifts from red to blue, nearest first.',
-    },
-    {
-      at: at.clustersMerge,
-      title: 'Galaxies collide',
-      caption: 'Clusters of galaxies crash into each other. Light from every direction is squeezed bluer and brighter.',
-    },
-    {
-      at: at.freezing,
-      title: 'The sky heats up',
-      caption: 'Galaxies have melted into one sea of stars. The Big Bang’s faint afterglow is squeezed hotter: the night sky warms past 0 °C, then glows red.',
-    },
-    {
-      at: at.sunSurface,
-      title: 'Hotter than the Sun',
-      caption: 'A month before the end, the whole sky is as hot as the Sun’s surface. Stars can’t cool off: they fade into the glare, then darken and boil away.',
-    },
-    {
-      at: at.matterBreaks,
-      title: 'Matter comes apart',
-      caption: 'In the last second, star cores explode, atoms are stripped bare, and then the nuclei at their hearts are smashed apart.',
-    },
-    {
-      at: at.quarks,
-      title: 'Quark soup',
-      caption: 'Protons and neutrons melt into quarks and gluons, less than a billionth of a billionth of a second before the end.',
-    },
-    {
-      at: at.end,
-      title: 'The end',
-      caption: 'All of space is crushed toward infinite density, about 19 billion years from today. Our laws of physics stop here.',
-    },
+    { at: 0, title: 'Today', fact: 'Everything could end in 19 billion years.' },
+    { at: at.accelerationEnds, title: 'The push fades', fact: 'Andromeda is falling toward us at 110 km/s.' },
+    { at: at.turnaround, title: 'The turning point', fact: 'The universe stops growing at 1.7 times today.' },
+    { at: at.fallingBack, title: 'Falling back', fact: 'Dark energy flips, and starts pulling us back.' },
+    { at: at.clustersMerge, title: 'Galaxies collide', fact: 'Galaxy clusters collide with 7 million years left.' },
+    { at: at.freezing, title: 'The sky heats up', fact: 'The night sky is now warmer than ice.' },
+    { at: at.sunSurface, title: 'Hotter than the Sun', fact: 'Now the whole sky shines like the Sun.' },
+    { at: at.matterBreaks, title: 'Matter comes apart', fact: 'Stars explode in the final millisecond.' },
+    { at: at.quarks, title: 'Quark soup', fact: 'Protons melt into quarks and gluons.' },
+    { at: at.end, title: 'The end', fact: "Every galaxy we see fits inside Jupiter's orbit." },
   ],
-  readouts: (p) => {
-    const s = cosmicState(p)
-    return [
-      { label: 'Time to the crunch', value: formatTimeLeft(s.yearsLeft) },
-      { label: 'Size of the universe', value: formatSize(s.a) },
-      { label: 'Expansion rate', value: formatRate(s.hubble) },
-      { label: 'Sky temperature', value: formatSky(s.temperature) },
-    ]
-  },
+  clock: (p) => (p >= 1 ? 'The end' : `${formatTimeLeft(cosmicState(p).yearsLeft)} left`),
+  sound: soundtrack,
+  preview: { from: 0.49, to: 0.545 },
   Scene,
 }
 

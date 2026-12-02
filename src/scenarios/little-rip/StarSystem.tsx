@@ -18,7 +18,7 @@ import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
 import { getProgress } from '../../engine/timeline'
-import { stageTransition } from './escape'
+import { buildEscapeGeometries, createEscapePointsMaterial, createEscapeTrailsMaterial, stageTransition, updateEscape } from './escape'
 import { dwarf, planetOmega, planets, progressAt, progressAtK, pullRatio, releaseTime, stretchK, swell, timeAt } from './model'
 import { createGlowSprite, createStarSurfaceMaterial } from './starSurface'
 
@@ -33,11 +33,50 @@ const EARTH_RADIUS_AU = 4.2635e-5
 const STAR_RADIUS = dwarf.radiusSun * 0.0046505 * AU_UNITS * 2
 const PLANET_SCALE = 30
 /** Innermost planet's on-screen orbital rate (radians per unit progress); the others follow Kepler's ratios. */
-const PHASE_RATE = 60
+const PHASE_RATE = 100
 /** Stretch e-folds per unit progress during this chapter (see STRETCH_RATES in model.ts). */
 const STRETCH_RATE = 45
 const TRAIL_POINTS = 48
+const DUST_GRAINS = 14_000
 const PLANET_COLORS = ['#6d5d51', '#7b6a5b', '#8a7765', '#7d8794', '#a3adb8', '#b3b8bf', '#c9ccd0']
+
+// A thin zodiacal dust disk, like the warm dust around many real red dwarfs.
+// Each grain is on its own Kepler orbit, so the outer grains let go first and
+// the disk unwinds from the outside in. Shown turning at the same slowed rate as the planets.
+const DUST_GLSL = /* glsl */ `
+  attribute float aRate;
+  vec3 orbitDust(vec3 p) {
+    float a = aRate * min(uProgress, aRelease);
+    float c = cos(a), s = sin(a);
+    return vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z);
+  }
+`
+
+function makeDust(seed: number, color: Color) {
+  const rng = createRng(deriveSeed(seed, 'dust'))
+  const a1 = planets[0].aAu * AU_UNITS
+  const positions = new Float32Array(DUST_GRAINS * 3)
+  const colors = new Float32Array(DUST_GRAINS * 3)
+  const sizes = new Float32Array(DUST_GRAINS)
+  const omegas = new Float64Array(DUST_GRAINS)
+  const rates = new Float32Array(DUST_GRAINS)
+  const w1 = planetOmega(planets[0].periodDays)
+  for (let i = 0; i < DUST_GRAINS; i++) {
+    // Surface density falling as 1/r between 0.7 and 14 units, with a few dense lanes.
+    let r = 0.7 * (14 / 0.7) ** rng.next()
+    if (rng.next() < 0.35) r = rng.pick([2.6, 4.3, 8.8]) * Math.exp(rng.normal() * 0.04)
+    const phi = rng.range(0, Math.PI * 2)
+    positions.set([r * Math.cos(phi), rng.normal() * 0.025 * r, r * Math.sin(phi)], i * 3)
+    const kepler = (a1 / r) ** 1.5
+    omegas[i] = w1 * kepler
+    rates[i] = PHASE_RATE * kepler
+    // Starlight falls off as 1/r^2; a grain's glow is drawn softer than that so the outer disk still shows.
+    const light = 0.4 * Math.min(1, (2.5 / r) ** 0.9) * Math.exp(rng.normal() * 0.35)
+    colors.set([color.r * light, color.g * light * 0.92, color.b * light * 0.85], i * 3)
+    sizes[i] = 0.012
+  }
+  return { positions, colors, sizes, omegas, rates, count: DUST_GRAINS }
+}
 
 type PlanetState = { a: number; omega: number; release: number; phase0: number; rate: number }
 
@@ -84,7 +123,7 @@ export function StarSystem() {
     }
     ringGeometry.setAttribute('position', new BufferAttribute(ring, 3))
     const ringMaterials = planets.map(
-      () => new LineBasicMaterial({ color: starColor.clone().multiplyScalar(0.35), transparent: true, blending: AdditiveBlending, depthWrite: false }),
+      () => new LineBasicMaterial({ color: starColor.clone().multiplyScalar(0.55), transparent: true, blending: AdditiveBlending, depthWrite: false }),
     )
     const trails = planets.map(() => {
       const g = new BufferGeometry()
@@ -93,9 +132,14 @@ export function StarSystem() {
       return g
     })
     const trailMaterial = new LineBasicMaterial({ vertexColors: true, transparent: true, blending: AdditiveBlending, depthWrite: false })
+    const dustCloud = makeDust(sessionSeed, starColor)
+    const dust = buildEscapeGeometries(dustCloud, { aRate: { array: dustCloud.rates, size: 1 } })
+    const dustOptions = { attributes: DUST_GLSL, positionChunk: 'base = orbitDust(base);' }
+    const dustPoints = createEscapePointsMaterial({ ...dustOptions, fade: 0.5, minPixels: 1.3 })
+    const dustTrails = createEscapeTrailsMaterial({ ...dustOptions, fade: 0.6, trailBrightness: 0.95 })
     const glowSprite = createGlowSprite()
     glowSprite.material.color.copy(starColor)
-    return { star, sphere, planetMaterials, ringGeometry, ringMaterials, trails, trailMaterial, glowSprite }
+    return { star, sphere, planetMaterials, ringGeometry, ringMaterials, trails, trailMaterial, glowSprite, dust, dustPoints, dustTrails }
   }, [starColor])
 
   const lines = useMemo(
@@ -117,11 +161,15 @@ export function StarSystem() {
       res.trailMaterial.dispose()
       res.glowSprite.texture.dispose()
       res.glowSprite.material.dispose()
+      res.dust.points.dispose()
+      res.dust.lines.dispose()
+      res.dustPoints.dispose()
+      res.dustTrails.dispose()
     },
     [res],
   )
 
-  useFrame(() => {
+  useFrame((three) => {
     const p = getProgress()
     const g = group.current
     if (!g) return
@@ -135,6 +183,14 @@ export function StarSystem() {
     res.star.uniforms.uFlow.value = p * 40
     res.glowSprite.material.opacity = 0.9 * o
     if (light.current) light.current.intensity = 3.5 * o
+
+    updateEscape(p, res.dustPoints, res.dustTrails)
+    const du = res.dustPoints.uniforms
+    du.uOpacity.value = o
+    du.uSizeScale.value = stage.scale
+    du.uViewportHeight.value = three.size.height * three.viewport.dpr
+    du.uPixelRatio.value = three.viewport.dpr
+    res.dustTrails.uniforms.uOpacity.value = o
 
     state.forEach((pl, i) => {
       const [r, phi] = polar(pl, p)
@@ -178,7 +234,9 @@ export function StarSystem() {
   return (
     <group ref={group}>
       <mesh geometry={res.sphere} material={res.star} scale={STAR_RADIUS} />
-      <sprite material={res.glowSprite.material} scale={STAR_RADIUS * 16} />
+      <sprite material={res.glowSprite.material} scale={STAR_RADIUS * 28} />
+      <points geometry={res.dust.points} material={res.dustPoints} frustumCulled={false} />
+      <lineSegments geometry={res.dust.lines} material={res.dustTrails} frustumCulled={false} />
       <pointLight ref={light} color={starColor} decay={0} intensity={2.6} />
       <ambientLight intensity={0.015} />
       {planets.map((pl, i) => (

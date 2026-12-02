@@ -123,6 +123,7 @@ export function Network({ seed }: { seed: number }) {
       uTime: { value: 0 },
       uColor: { value: new Vector3(1, 1, 1) },
       uViewport: { value: [1000, 1000] },
+      uPixelRatio: { value: 1 },
     }),
     [],
   )
@@ -140,6 +141,7 @@ export function Network({ seed }: { seed: number }) {
           uniform float uFlare;
           uniform float uTime;
           uniform vec2 uViewport;
+          uniform float uPixelRatio;
           varying float vAcross;
           varying float vLight;
           void main() {
@@ -154,8 +156,8 @@ export function Network({ seed }: { seed: number }) {
             vec2 nrm = vec2(-dir.y, dir.x);
             vec4 c = mix(ca, cb, position.x);
             float depth = -mix(a.z, b.z, position.x);
-            // Width in pixels: thicker for larger spins, thinner with distance.
-            float px = (1.1 + 1.6 * aSpin) * clamp(3.0 / depth, 0.35, 2.2) * (1.0 + 0.6 * uFlare);
+            // Width in CSS pixels: thicker for larger spins, thinner with distance.
+            float px = (1.1 + 1.6 * aSpin) * clamp(3.0 / depth, 0.35, 2.2) * (1.0 + 0.6 * uFlare) * uPixelRatio;
             c.xy += nrm / aspect * (px / uViewport.y) * 2.0 * position.y * c.w;
             gl_Position = c;
             if (a.z > -0.05 || b.z > -0.05) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -194,13 +196,14 @@ export function Network({ seed }: { seed: number }) {
           uniform float uFlare;
           uniform float uTime;
           uniform vec2 uViewport;
+          uniform float uPixelRatio;
           varying float vLight;
           void main() {
             vec4 mv = modelViewMatrix * vec4(position * uScale, 1.0);
             gl_Position = projectionMatrix * mv;
             float depth = max(-mv.z, 0.05);
             float px = 0.07 * volume * projectionMatrix[1][1] * uViewport.y * 0.5 / depth * (1.0 + uFlare);
-            gl_PointSize = clamp(px, 2.0, 60.0);
+            gl_PointSize = clamp(px, 2.0 * uPixelRatio, 60.0 * uPixelRatio);
             float fog = exp(-max(depth - 2.0, 0.0) * 0.16);
             float pulse = 0.8 + 0.2 * sin(uTime * 1.3 + position.x * 9.0 + position.y * 5.0);
             vLight = volume * fog * pulse * (0.6 + 1.0 * uFlare);
@@ -246,6 +249,7 @@ export function Network({ seed }: { seed: number }) {
     uniforms.uColor.value.set(...look.flowColor)
     uniforms.uViewport.value[0] = state.size.width * state.viewport.dpr
     uniforms.uViewport.value[1] = state.size.height * state.viewport.dpr
+    uniforms.uPixelRatio.value = state.viewport.dpr
     if (group.current) {
       group.current.visible = look.netOpacity > 0.002
       group.current.rotation.set(look.netSpin * 0.4, look.netSpin, 0)

@@ -1,65 +1,33 @@
 import type { Scenario } from '../../engine/types'
-import { readouts, VP } from './model'
+import { clock, VP } from './model'
 import { Scene } from './Scene'
+import { sound } from './sound'
 
 // Cyclic universe, after Steinhardt & Turok (2002). Physics and timings live
-// in model.ts; the research is docs/universe-deaths/06-cyclic-ekpyrotic.md.
-
+// in model.ts; the research and sources are docs/universe-deaths/06-cyclic-ekpyrotic.md.
+// Facts: at least a trillion years of acceleration; dark energy is the
+// potential between two branes and turns negative (an attraction); slow
+// contraction shrinks space only ~10x yet smooths it (Cook et al. 2020);
+// observable ripples form ~1 ms before the collision (S&T PRD 65, 126003,
+// Fig. 1); the collision happens everywhere at once and reheats to ~1e10 GeV
+// (~1e23 K); a cycle repeats roughly every trillion years.
 const scenario: Scenario = {
   durationSeconds: 100,
   chapters: [
-    {
-      at: 0,
-      title: 'Today',
-      caption: 'Our home galaxy, 13.8 billion years after the Big Bang. Dark energy is quietly speeding up the expansion of space.',
-    },
-    {
-      at: VP.emptying,
-      title: 'The long emptying',
-      caption: 'For a trillion years space keeps stretching. Other galaxies slip out of sight and the stars burn out, wiping the universe clean.',
-    },
-    {
-      at: VP.branes,
-      title: 'Two worlds',
-      caption: 'Step outside space. Our whole universe is one thin sheet, and a second sheet sits a tiny distance away along a hidden extra dimension (shown hugely enlarged).',
-    },
-    {
-      at: VP.accelEnd,
-      title: 'Dark energy turns',
-      caption: 'Dark energy is the pull between the two sheets. It weakens and drops below zero, and the expansion slows to a stop.',
-    },
-    {
-      at: VP.turn,
-      title: 'The slow squeeze',
-      caption: 'Space starts to shrink, but only about tenfold, and gently. The squeeze irons out every lump and fold, leaving space smoother than ever.',
-    },
-    {
-      at: VP.ripples,
-      title: 'Ripples',
-      caption: 'In the final thousandth of a second, tiny quantum jitters freeze into the sheets. They will become the next universe’s galaxies.',
-    },
-    {
-      at: VP.kinetic,
-      title: 'Collision',
-      caption: 'The sheets meet everywhere at once. Their motion turns into light and matter at over 10²³ K, and nothing from before survives.',
-    },
-    {
-      at: VP.reheat,
-      title: 'A new big bang',
-      caption: 'The sheets fly apart and the new universe cools, glowing white, then gold, then red, then going dark.',
-    },
-    {
-      at: VP.firstStars,
-      title: 'New galaxies',
-      caption: 'The frozen ripples grow into stars and galaxies. After 14 billion years the universe looks just like ours, and dark energy starts to push again.',
-    },
-    {
-      at: VP.cycleEnd,
-      title: 'Again, and again',
-      caption: 'This has happened before and will happen again, about once every trillion years. Each universe starts fresh, remembering nothing.',
-    },
+    { at: 0, title: 'Today', fact: 'This may not be the first universe.' },
+    { at: VP.emptying, title: 'The long emptying', fact: 'A trillion years of emptying lie ahead.' },
+    { at: VP.branes, title: 'Two worlds', fact: 'Another universe may lie right beside ours.' },
+    { at: VP.accelEnd, title: 'Dark energy turns', fact: 'Dark energy flips from push to pull.' },
+    { at: VP.turn, title: 'The slow squeeze', fact: 'Space shrinks only tenfold, yet ends perfectly smooth.' },
+    { at: VP.ripples, title: 'Ripples', fact: 'New galaxies are seeded a millisecond before impact.' },
+    { at: VP.kinetic, title: 'Collision', fact: 'The sheets collide everywhere at once.' },
+    { at: 0.61, title: 'A new big bang', fact: 'Space is reheated to 10²³ degrees.' },
+    { at: VP.firstStars, title: 'New galaxies', fact: 'The ripples grow into brand new galaxies.' },
+    { at: VP.cycleEnd, title: 'Again, and again', fact: 'A new big bang every trillion years, forever.' },
   ],
-  readouts,
+  clock,
+  sound,
+  preview: { from: 0.539, to: 0.599 },
   Scene,
 }
 

@@ -16,7 +16,7 @@ import { alphaOmega, escapeFactor, progressAt, protonOmega, releaseTime, stretch
 // antiquark at the break. The new pieces are stretched and snap in turn, so the
 // cascade never ends. Distances are measured from proton 0, which stays put.
 
-export const NUCLEUS_WINDOW = [0.775, 0.79, 2, 2] as const
+export const NUCLEUS_WINDOW = [0.762, 0.776, 2, 2] as const
 
 /** Nucleon centres sit on a tetrahedron about 0.9 fm from the middle (alpha radius 1.68 fm). */
 const TETRA = [
@@ -175,6 +175,8 @@ function createMaterial() {
       uCloud: { value: 1 },
       uOpacity: { value: 1 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
+      uSpin: { value: 0 },
     },
     vertexShader: /* glsl */ `
       attribute vec3 aN0;
@@ -192,6 +194,8 @@ function createMaterial() {
       uniform float uK;
       uniform float uCloud;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
+      uniform float uSpin;
       varying vec3 vColor;
       void main() {
         if (uK < aBorn || uK >= aSnap) {
@@ -199,28 +203,38 @@ function createMaterial() {
           gl_PointSize = 0.0;
           return;
         }
-        vec3 a = aN0 * uFNuc + aQ0 * uFQ;
-        vec3 b = aN1 * uFNuc + aQ1 * uFQ;
+        vec3 q0 = aQ0;
+        vec3 q1 = aQ1;
+        if (int(aKind + 0.5) == ${KIND_CLOUD}) {
+          // The gluon haze churns (each sample circling at its own rate) without changing shape.
+          float r = uSpin * (abs(aShade) - 1.0) * 3.0;
+          q0 = vec3(cos(r) * aQ0.x - sin(r) * aQ0.z, aQ0.y, sin(r) * aQ0.x + cos(r) * aQ0.z);
+          q1 = q0;
+        }
+        vec3 a = aN0 * uFNuc + q0 * uFQ;
+        vec3 b = aN1 * uFNuc + q1 * uFQ;
         vec4 mv = modelViewMatrix * vec4(mix(a, b, aT), 1.0);
         gl_Position = projectionMatrix * mv;
         float perUnit = projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
         int kind = int(aKind + 0.5);
+        // Minimum sizes are in CSS pixels, so 1x and 3x screens match.
+        float minPx = 1.5 * uPixelRatio;
         if (kind == ${KIND_STRING}) {
           // Tension is constant, so the field glows evenly, flaring just before it snaps.
           float strain = clamp(length(b - a) / ${BREAK_LENGTH.toFixed(3)}, 0.0, 1.0);
           float px = 0.075 * perUnit;
-          gl_PointSize = max(px, 1.5);
-          vColor = vec3(1.0, 0.52, 0.2) * aShade * (0.32 + 0.5 * strain * strain * strain * strain) * min(1.0, px / 1.5);
+          gl_PointSize = max(px, minPx);
+          vColor = vec3(1.0, 0.52, 0.2) * aShade * (0.32 + 0.5 * strain * strain * strain * strain) * min(1.0, px / minPx);
         } else if (kind == ${KIND_BEAD}) {
           // A freshly made quark flashes with the energy of the string that made it.
           float flash = 1.0 + 4.0 * exp(-(uK - aMade) * 7.0);
-          gl_PointSize = max(0.13 * perUnit, 3.0);
+          gl_PointSize = max(0.13 * perUnit, 3.0 * uPixelRatio);
           vColor = vec3(1.0, 0.86, 0.66) * 1.3 * flash;
         } else {
           float px = 0.05 * perUnit;
-          gl_PointSize = max(px, 1.5);
+          gl_PointSize = max(px, minPx);
           vec3 tint = aShade > 0.0 ? vec3(1.0, 0.55, 0.38) : vec3(0.62, 0.74, 1.0);
-          vColor = tint * abs(aShade) * 0.14 * uCloud * min(1.0, px / 1.5);
+          vColor = tint * abs(aShade) * 0.14 * uCloud * min(1.0, px / minPx);
         }
       }
     `,
@@ -271,6 +285,8 @@ export function Nucleus() {
     u.uCloud.value = p >= RELEASE_PROTON ? Math.exp(-0.9 * k) : 1
     u.uOpacity.value = stage.opacity
     u.uViewportHeight.value = state.size.height * state.viewport.dpr
+    u.uPixelRatio.value = state.viewport.dpr
+    u.uSpin.value = p * 80
   })
 
   return (

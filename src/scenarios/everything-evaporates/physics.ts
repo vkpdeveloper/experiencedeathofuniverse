@@ -1,6 +1,7 @@
+import { smoothstep } from '../../engine/mapping'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
-import { c, G, megaparsec, secondsPerYear, sigmaSB, solarMass } from '../../engine/physics/constants'
-import { formatDistance, formatYears, powerOfTen } from '../../engine/physics/format'
+import { solarMass } from '../../engine/physics/constants'
+import { formatYears } from '../../engine/physics/format'
 
 // Physics of "everything evaporates" (gravitational pair production).
 // Sources (see docs/universe-deaths/10-everything-evaporates.md):
@@ -27,27 +28,20 @@ export const blackHole: Runaway = { kind: 'runaway', m0: 1.44 * solarMass, tEnd:
 // (Falcke+ 2025). In their uniform-density model "rho scales as M^-2", the
 // same runaway as a black hole, and it explodes at its minimum mass ~0.1 Msun.
 export const neutronStar: Runaway = { kind: 'runaway', m0: 1.44 * solarMass, tEnd: 3.4e68 / 3, burstFraction: 0.1 / 1.44 }
-export const neutronStarRadius = (6 * G * neutronStar.m0) / (c * c)
-export const blackHoleRadius = (2 * G * blackHole.m0) / (c * c)
 
 // White dwarf, 1.3 Msun, R = 2550 km: tau = 3.3e78 yr at 5.5 pK (Falcke+ 2025).
 // It ends "in an explosive event when it becomes unstable"; the paper gives
 // no threshold, so we end it at its published lifetime (1/e of its mass left).
 export const whiteDwarf: Exponential = { kind: 'exponential', m0: 1.3 * solarMass, tau: 3.3e78, endFraction: Math.exp(-1) }
-export const whiteDwarfRadius = 2.55e6
 
 // The Moon, rho ~3.4 g/cm^3: tau ~3e89 yr (Falcke+ 2025).
 export const moon: Exponential = { kind: 'exponential', m0: 7.342e22, tau: 3e89, endFraction: 0.01 }
-export const moonRadius = 1.7374e6
 
 // A water-density body such as a person: tau ~1e90 yr (Falcke+ 2025).
 export const human: Exponential = { kind: 'exponential', m0: 70, tau: 1e90, endFraction: 0.01 }
-export const humanHeight = 1.75
-/** Radius of a 70 kg ball of water, for its glowing surface area. */
-const humanRadius = Math.cbrt((3 * 70) / (4 * Math.PI * 1000))
 
 // Supercluster dark matter halo, 1e17 Msun across 160 Mpc: tau ~1e135 yr (Falcke+ 2025).
-export const halo = { m0: 1e17 * solarMass, tau: 1e135, radius: 80 * megaparsec }
+export const halo = { tau: 1e135 }
 
 /** Years from now when a body ends (burst, or too little left to show). */
 export function endTime(body: Body) {
@@ -63,37 +57,44 @@ export function massFraction(body: Body, years: number) {
 }
 
 /**
- * Surface temperature of a body that re-emits its pair-produced energy as a
- * blackbody (as the 2025 paper does): sigma T^4 4 pi R^2 = M c^2 / tau. This
- * reproduces the paper's 25 nK neutron star and 5.5 pK white dwarf; for the
- * Moon, a person and the halo it is our own estimate from their lifetimes.
+ * Our white dwarf is newborn: 5,000 years old, still lighting the planetary
+ * nebula it threw off. Central stars start near 100,000 K; later Mestel
+ * cooling (L ~ t^-7/5 at fixed radius) gives T ~ t^-0.35. This reaches
+ * ~10,000 K at 1 Gyr and ~4,500 K at 10 Gyr, close to real cooling tracks.
  */
-function surfaceTemperature(mass: number, radius: number, tauYears: number) {
-  const power = (mass * c * c) / (tauYears * secondsPerYear)
-  return (power / (4 * Math.PI * radius * radius * sigmaSB)) ** 0.25
-}
+export const NEBULA_AGE = 5000
+export const whiteDwarfSurfaceT = (years: number) => 1.2e5 * (1 + (NEBULA_AGE + years) / 1e6) ** -0.35
 
-// At constant density Edot ~ M and R ~ M^(1/3), so T ~ (M / R^2)^(1/4) ~ M^(1/12).
-const moonT0 = surfaceTemperature(moon.m0, moonRadius, moon.tau) // ~1.3e-16 K
-const humanT0 = surfaceTemperature(human.m0, humanRadius, human.tau) // ~1.4e-18 K
-const haloT0 = surfaceTemperature(halo.m0, halo.radius, halo.tau) // ~6e-31 K
-
-/** Glow temperature in kelvin at mass fraction f. */
-export const glowTemperature = {
-  // T ~ 1/M for the runaway objects (72 nK and 25 nK at 1.44 Msun: Falcke+ 2025).
-  blackHole: (f: number) => 72e-9 / f,
-  neutronStar: (f: number) => 25e-9 / f,
-  whiteDwarf: (f: number) => 5.5e-12 * f ** (1 / 12),
-  moon: (f: number) => moonT0 * f ** (1 / 12),
-  human: (f: number) => humanT0 * f ** (1 / 12),
-  halo: (f: number) => haloT0 * f ** (1 / 12),
+/**
+ * A planetary nebula expands at ~25 km/s (0.4 light-years across at 5,000
+ * years) and fades within a few tens of thousands of years as it thins out
+ * and its star cools. Returns its size relative to today and its brightness.
+ */
+export function nebulaAt(years: number) {
+  const scale = (NEBULA_AGE + years) / NEBULA_AGE
+  // Emission goes as density squared, so it fades steeply; softened to stay
+  // visible for the first few seconds.
+  return { scale, brightness: Math.exp(-years / 2e4) / scale }
 }
 
 /**
- * Today's white dwarf cooling towards a black dwarf. Mestel cooling, L ~ t^(-7/5)
- * at fixed radius, gives T ~ t^(-7/20). Assumed 1 Gyr old and 12,000 K today.
+ * Starlight of a galaxy, relative to today. Star formation keeps it lit for
+ * ~1e11 yr, then only long-lived red dwarfs are left and the last die by
+ * ~1e14 yr (Adams & Laughlin 1997). A smooth fit to that story, with the
+ * colour of the remaining light (kelvin) reddening as hot stars die first.
  */
-export const whiteDwarfSurfaceT = (years: number) => 12000 * (1 + years / 1e9) ** -0.35
+export function starlightAt(years: number) {
+  const light = Math.exp(-years / 3e13) / (1 + (years / 3e11) ** 0.6)
+  const colorK = 3000 + 2800 / (1 + Math.sqrt(years / 1e11))
+  return { light, colorK }
+}
+
+/**
+ * Galaxies evaporate dynamically: close encounters fling dead stars out over
+ * ~1e19-1e20 yr (Adams & Laughlin 1997), so the band of remnants on the sky
+ * spreads into an even scatter. 0 = a galaxy, 1 = fully scattered.
+ */
+export const galaxyDissolved = (logYears: number) => Math.min(Math.max((logYears - 18) / 2, 0), 1)
 
 // ---------------------------------------------------------------------------
 // Timeline: progress (0..1) to years from now. Mostly log time. Some stretches
@@ -109,9 +110,13 @@ const HUMAN_END = endTime(human)
 
 const points: [progress: number, years: number, mode: Mode][] = [
   [0, 0, 'log'],
-  [0.06, 1e10, 'log'],
-  [0.15, 10 ** 14.6, 'log'], // last red dwarfs die ~1e13-1e14 yr (Adams & Laughlin 1997)
-  [0.165, 1e16, 'log'],
+  [0.045, 9000, 'linear'], // the nebula visibly expands
+  [0.07, 1e10, 'log'],
+  [0.118, 3e13, 'log'],
+  [0.132, 10 ** 14.6, 'log'], // last red dwarfs die ~1e13-1e14 yr (Adams & Laughlin 1997)
+  [0.15, 1e16, 'log'],
+  [0.17, 1e18, 'log'],
+  [0.205, 1e20, 'log'], // the galaxy dissolves
   [0.225, 1e62, 'log'],
   [0.245, 10 ** 66.3, 'log'],
   [0.3, BH_END, 'ease'],
@@ -126,8 +131,8 @@ const points: [progress: number, years: number, mode: Mode][] = [
   [0.7, MOON_END, 'linear'],
   [0.76, HUMAN_END, 'linear'],
   [0.78, 1e92, 'log'],
-  [0.81, 1e130, 'log'],
-  [0.96, 1e138, 'log'],
+  [0.81, 1e129, 'log'],
+  [0.975, 1e137, 'log'],
   [1, 1e140, 'log'],
 ]
 
@@ -182,6 +187,23 @@ function progressAt(years: number) {
   return hi
 }
 
+/** Where each chapter starts. */
+export const CH = {
+  today: 0,
+  starsOut: 0.05,
+  glow: 0.15,
+  blackHole: 0.215,
+  neutronStar: 0.32,
+  whiteDwarf: 0.42,
+  moon: 0.535,
+  you: 0.62,
+  halo: 0.775,
+  nothing: 0.968,
+}
+
+/** The curvature glow is introduced in the third chapter and shown from then on. */
+export const emberGain = (p: number) => smoothstep(CH.glow - 0.001, CH.glow + 0.018, p)
+
 /** Progress at which each featured body ends. */
 export const ends = {
   blackHole: progressAt(BH_END),
@@ -228,20 +250,5 @@ export function whiteDwarfThermal(years: number, out: { setRGB: (r: number, g: n
   )
 }
 
-// ---------------------------------------------------------------------------
-// Readout formatting
-
-export function formatMass(kg: number) {
-  if (kg <= 0) return 'Gone'
-  const suns = kg / solarMass
-  if (suns >= 1e6) return `${powerOfTen(suns, 3)} Suns`
-  if (suns >= 0.01) return `${Number(suns.toPrecision(3))} Suns`
-  if (kg >= 1e6) return `${powerOfTen(kg, 3)} kg`
-  return `${Number(kg.toPrecision(3))} kg`
-}
-
-export function formatTime(years: number) {
-  return years < 0.5 ? 'Today' : formatYears(years)
-}
-
-export const formatSize = (meters: number) => (meters <= 0 ? 'Gone' : formatDistance(meters))
+/** Where we are in time, for the clock. */
+export const formatTime = (years: number) => (years < 0.5 ? 'Today' : `${formatYears(years)} from now`)

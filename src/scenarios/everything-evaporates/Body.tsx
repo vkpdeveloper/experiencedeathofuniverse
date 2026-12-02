@@ -200,6 +200,7 @@ export function Body({
     shedMat.uniforms.uDensity.value = state.shed
     shedMat.uniforms.uColor.value.copy(ember).multiplyScalar(shed.brightness ?? 1.6)
     shedMat.uniforms.uViewportHeight.value = viewport
+    shedMat.uniforms.uPixelRatio.value = three.viewport.dpr
 
     const bursting = burstStyle !== undefined && state.burst >= 0 && state.burst <= 1
     if (burstPoints.current) burstPoints.current.visible = bursting
@@ -208,6 +209,7 @@ export function Body({
       const age = state.burst
       burstMat.uniforms.uAge.value = age
       burstMat.uniforms.uViewportHeight.value = viewport
+      burstMat.uniforms.uPixelRatio.value = three.viewport.dpr
       // A bright core that flares and fades, and a widening shock glow.
       flash.uniforms.uRadius.value = 0.05 + burstStyle.reach * 0.04 * age
       flash.uniforms.uExtent.value = 4

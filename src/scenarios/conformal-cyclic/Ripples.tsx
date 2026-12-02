@@ -55,7 +55,7 @@ export function Ripples() {
   useFrame(() => {
     const m = mesh.current
     if (!m) return
-    material.uniforms.uOpacity.value = (0.05 + 0.35 * frame.reveal) * frame.handover
+    material.uniforms.uOpacity.value = 0.4 * frame.reveal * frame.handover
     shells.forEach((s, i) => {
       // Radius = how far light has got since launch = horizon then - horizon now.
       const r = Math.max(1e-6, s.radius - frame.horizon)
@@ -63,7 +63,7 @@ export function Ripples() {
       m.setMatrixAt(i, matrix)
     })
     m.instanceMatrix.needsUpdate = true
-    m.visible = frame.horizon < largest && frame.handover > 0
+    m.visible = frame.horizon < largest && frame.reveal > 0 && frame.handover > 0
   })
 
   if (!shells.length) return null

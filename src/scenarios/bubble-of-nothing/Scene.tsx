@@ -1,4 +1,4 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import {
   BufferAttribute,
@@ -9,6 +9,7 @@ import {
   Mesh,
   PlaneGeometry,
   Quaternion,
+  ShaderMaterial,
   SphereGeometry,
   TorusGeometry,
   Vector3,
@@ -34,7 +35,7 @@ import {
   createSkyMaterial,
   createSunMaterial,
 } from './materials'
-import { DISK_SCALE_KPC, kpc, P, R_KK, type Model, type Vec3 } from './model'
+import { DISK_SCALE_KPC, DURATION_SECONDS, kpc, P, R_KK, WEB_RADIUS_MPC, type Model, type Vec3 } from './model'
 
 // Layers are placed around the view focus at the origin, at a scale of
 // state.V metres per unit. Layers far beyond the view are pulled in toward
@@ -71,7 +72,7 @@ function makeGalaxyGeometry() {
 }
 
 /** The night sky from the Sun: stars at infinity with the Milky Way band in the disk plane (local y = pole). */
-function makeSkyGeometry(count = 14000) {
+function makeSkyGeometry(count = 30000) {
   const rng = createRng(deriveSeed(sessionSeed, 'bon-sky'))
   const positions = new Float32Array(count * 3)
   const colors = new Float32Array(count * 3)
@@ -87,7 +88,7 @@ function makeSkyGeometry(count = 14000) {
     positions.set(d, i * 3)
     const rgb = blackbodyRgb(sampleStellarTemperature(rng.next))
     // Number counts rise ~4x per magnitude, so most stars are faint.
-    const flux = (0.06 + 2.2 * rng.next() ** 9) * (inBand ? 0.6 : 1)
+    const flux = (0.1 + 2.2 * rng.next() ** 9) * (inBand ? 0.7 : 1)
     colors.set([rgb[0] * flux, rgb[1] * flux, rgb[2] * flux], i * 3)
     sizes[i] = 1.5 + Math.min(flux, 1.5) * 2.5
   }
@@ -102,7 +103,7 @@ function makeSkyGeometry(count = 14000) {
  * Galaxies beyond the modelled cosmic web, too far to resolve: a faint even
  * scatter of points in every direction. It is what the hole is seen against.
  */
-function makeFarGeometry(count = 40000) {
+function makeFarGeometry(count = 50000) {
   const rng = createRng(deriveSeed(sessionSeed, 'bon-far'))
   const positions = new Float32Array(count * 3)
   const colors = new Float32Array(count * 3)
@@ -111,9 +112,9 @@ function makeFarGeometry(count = 40000) {
     positions.set(rng.direction(), i * 3)
     // Integrated starlight of whole galaxies: warm white, from old red to young blue.
     const rgb = blackbodyRgb(rng.range(3800, 8000))
-    const flux = 0.05 + 0.5 * rng.next() ** 6
+    const flux = 0.1 + 0.8 * rng.next() ** 8
     colors.set([rgb[0] * flux, rgb[1] * flux, rgb[2] * flux], i * 3)
-    sizes[i] = 1.4 + flux * 2
+    sizes[i] = 1.4 + flux * 1.6
   }
   const g = new BufferGeometry()
   g.setAttribute('position', new BufferAttribute(positions, 3))
@@ -157,6 +158,8 @@ const v3 = (...terms: [Vec3, number][]): [number, number, number] => {
   for (const [v, k] of terms) for (let i = 0; i < 3; i++) out[i] += v[i] * k
   return out
 }
+const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const unit3 = (v: Vec3) => withLength(v, 1)
 const withLength = (v: [number, number, number], l: number): [number, number, number] => {
   const k = l / Math.hypot(...v)
   return [v[0] * k, v[1] * k, v[2] * k]
@@ -178,7 +181,12 @@ export function BubbleScene({ model }: { model: Model }) {
     const deep = createDeepFieldMaterial(edge, atlas, false)
     const deepMirror = createDeepFieldMaterial(edge, atlas, true)
     // Same size boost as the engine backdrop, so the deep field reads.
-    for (const m of [deep, deepMirror]) m.uniforms.uSizeScale.value = 2.2
+    for (const m of [deep, deepMirror]) {
+      m.uniforms.uSizeScale.value = 2.6
+      m.uniforms.uWebRadius.value = WEB_RADIUS_MPC
+      // The Milky Way itself is drawn from stars; keep web galaxies off it.
+      m.uniforms.uHideNear.value = 0.15
+    }
     const stars = createGalaxyStarMaterial(edge, false)
     const starsMirror = createGalaxyStarMaterial(edge, true)
     for (const m of [stars, starsMirror]) m.uniforms.uSizeScale.value = 1.5
@@ -222,20 +230,44 @@ export function BubbleScene({ model }: { model: Model }) {
     return q.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), model.spin))
   }, [model])
 
+  // Narrow (portrait) screens step back so the subject still fits across.
+  const controls = useThree((t) => t.controls) as { autoRotateSpeed: number } | null
+  const aspect = useThree((t) => t.size.width / t.size.height)
+  const fit = Math.max(1, 1.25 / aspect)
   const shots = useMemo<Shot[]>(() => {
     const { n, g, side, up, gPerp } = model
-    const D = model.D / megaparsec
+    const toNode = unit3([model.node[0] - model.Nc[0], model.node[1] - model.Nc[1], model.node[2] - model.Nc[2]])
+    const acrossNode = unit3(v3([up, 1], [toNode, -dot3(up, toNode)]))
     const O: [number, number, number] = [0, 0, 0]
+    // `crop` < 1 steps back less, for round subjects that may fill a phone's height.
+    const shot = (at: number, position: [number, number, number], minDistance: number, maxDistance: number, crop = 1): Shot => {
+      const k = fit ** crop
+      return {
+        at,
+        target: O,
+        position: [position[0] * k, position[1] * k, position[2] * k],
+        minDistance: minDistance * k,
+        maxDistance: maxDistance * k,
+      }
+    }
     return [
-      { at: 0, target: O, position: withLength(v3([n, 0.75], [g, 0.55], [side, 0.35]), 38), minDistance: 4, maxDistance: 600 },
-      { at: 0.14, target: O, position: [2.6, 4.4, 3.6], minDistance: 1.6, maxDistance: 60 },
-      { at: 0.36, target: O, position: [5.4, 3.0, 6.8], minDistance: 3.5, maxDistance: 80 },
-      { at: P.galaxies, target: O, position: v3([n, 1.1 * D], [side, 0.45 * D], [up, 0.25 * D]), minDistance: 2, maxDistance: 900 },
-      { at: P.home, target: O, position: v3([gPerp, 16], [n, 5], [side, 3]), minDistance: 2, maxDistance: 600 },
-      { at: P.sun, target: O, position: v3([side, 3.0], [n, 1.25], [gPerp, 0.7]), minDistance: 1.4, maxDistance: 60 },
-      { at: P.after, target: O, position: v3([n, 2.4 * D], [side, 1.6 * D], [up, 0.5 * D]), minDistance: 5, maxDistance: 1500 },
+      shot(0, withLength(v3([n, 0.75], [g, 0.55], [side, 0.35]), 30), 4, 600, 0.5),
+      shot(P.dive + 0.008, [2.6, 4.4, 3.6], 1.6, 60),
+      shot(P.edge, [5.4, 3.0, 6.8], 3.5, 80),
+      // Once the grid is gone, look past the hole at the nearby cluster so it
+      // is seen being swallowed.
+      shot(0.3, withLength(v3([toNode, -0.3], [acrossNode, 0.95]), 9.5), 3.5, 80),
+      shot(P.pullBack, v3([n, 38], [side, 58], [up, 19]), 5, 400),
+      // Glides in while the view zooms from the whole hole to our galaxy.
+      shot(P.homeZoom, v3([gPerp, 16], [n, 5], [side, 3]), 2, 600, 0.75),
+      // Far enough along the edge's path to stay outside it, even after a
+      // few seconds of auto-rotation, until the Sun is gone.
+      shot(P.sun, v3([side, 3.7], [n, 2.6], [gPerp, 1.0]), 1.4, 60),
+      // Far enough along the edge's path to stay outside it until Earth is gone.
+      shot(P.earth, v3([side, 3.0], [n, 1.0], [gPerp, 0.9]), 1.4, 60, 0.6),
+      shot(P.after, withLength(v3([n, 1], [side, 0.7], [up, 0.35]), 95), 40, 1500, 0.6),
     ]
-  }, [model])
+  }, [model, fit])
   useShots(shots)
 
   // Material pairs (direct and mirror) updated together each frame.
@@ -248,6 +280,7 @@ export function BubbleScene({ model }: { model: Model }) {
     }),
     [res],
   )
+  const materials = useMemo(() => Object.values(res).filter((r) => r instanceof ShaderMaterial), [res])
 
   const web = useRef<Group>(null)
   const galaxy = useRef<Group>(null)
@@ -264,6 +297,10 @@ export function BubbleScene({ model }: { model: Model }) {
     model.state(p, s)
     const { V, F, a } = s
     const viewportHeight = frame.size.height * frame.viewport.dpr
+    for (const m of materials) m.uniforms.uPixelRatio.value = frame.viewport.dpr
+    // No drift while the camera waits just outside the edge for the Sun and
+    // Earth: turning would carry it across, into the hole, and the view black.
+    if (controls) controls.autoRotateSpeed = p >= P.toSun && p < P.after ? 0 : 0.25
 
     edge.uBOn.value = s.holeOn ? 1 : 0
     edge.uBN.value.set(...s.nF)
@@ -279,8 +316,11 @@ export function BubbleScene({ model }: { model: Model }) {
       m.uniforms.uViewportHeight.value = viewportHeight
     }
 
-    // Our galaxy (kpc), bound, so it does not expand.
+    // Our galaxy (kpc), bound, so it does not expand. Once the view closes in
+    // on the Sun its nearest stars would swell into blobs past the camera; the
+    // sky layer stands in for them from there.
     const galV = placeLayer(galaxy.current, F, V, kpc, 20 * kpc)
+    if (galaxy.current) galaxy.current.visible = p < P.sun
     for (const m of pairs.stars) {
       m.uniforms.uRatio.value = V / galV
       m.uniforms.uModelScale.value = kpc / galV
@@ -288,12 +328,13 @@ export function BubbleScene({ model }: { model: Model }) {
     }
 
     // Sky from inside the galaxy, at infinity; only once we are near the Sun.
-    const skyOpacity = p > 0.7 && p < P.after + 0.03 ? smoothstep(16.5, 15, Math.log10(V)) : 0
+    // It fades in from ~300 pc out, a little early, so the last stretch to the
+    // Sun flies through a starry sky instead of a black one.
+    const skyOpacity = p > P.sun - 0.04 && p < P.after ? smoothstep(20, 18.8, Math.log10(V)) : 0
     if (sky.current) sky.current.visible = skyOpacity > 0
     for (const m of pairs.sky) {
       m.uniforms.uRatio.value = 0
       m.uniforms.uOpacity.value = skyOpacity
-      m.uniforms.uPixelRatio.value = frame.viewport.dpr
     }
 
     // Unresolved far galaxies, behind everything; dimmer once the Milky Way's stars fill the sky.
@@ -302,24 +343,25 @@ export function BubbleScene({ model }: { model: Model }) {
     for (const m of pairs.far) {
       m.uniforms.uRatio.value = 0
       m.uniforms.uOpacity.value = farOpacity
-      m.uniforms.uPixelRatio.value = frame.viewport.dpr
     }
 
     // The hidden circles, in units of their radius, around the starting point.
     const latticeScale = R_KK / V
     const latticeOpacity = smoothstep(-2.4, -1.2, Math.log10(latticeScale)) * (1 - smoothstep(1.5, 2.5, Math.log10(latticeScale)))
     if (lattice.current) {
-      lattice.current.visible = latticeOpacity > 0.001 && p < P.galaxies + 0.02
+      lattice.current.visible = latticeOpacity > 0.001 && p < P.galaxies
       lattice.current.position.set((model.Nc[0] * a - F[0]) / V, (model.Nc[1] * a - F[1]) / V, (model.Nc[2] * a - F[2]) / V)
       lattice.current.scale.setScalar(latticeScale)
     }
     res.rings.uniforms.uWR.value = s.t >= 0 ? s.W / R_KK : 1
     res.rings.uniforms.uK.value = s.t >= 0 ? 1 : s.pinch
     res.rings.uniforms.uOpacity.value = latticeOpacity * 0.4
+    res.rings.uniforms.uTime.value = p * DURATION_SECONDS
     res.grid.uniforms.uOpacity.value = latticeOpacity
 
-    // While it is small, the edge as a whole: a curved mirror of the grid.
-    const surfaceOn = lattice.current?.visible === true && s.holeOn && s.W / V < 1e4
+    // While the whole edge fits in view: a curved mirror (of the grid while
+    // that is shown). Beyond ~200 units its polygons would show.
+    const surfaceOn = s.holeOn && s.W / V < 200 && (p < P.home + 0.03 || p >= P.after)
     if (surface.current) {
       surface.current.visible = surfaceOn
       surface.current.position.set(...s.nF).multiplyScalar(-(s.sdF + s.W) / V)
@@ -327,20 +369,23 @@ export function BubbleScene({ model }: { model: Model }) {
     }
     if (lattice.current) res.surface.uniforms.uGridOrigin.value.copy(lattice.current.position)
     res.surface.uniforms.uGridScale.value = latticeScale
-    res.surface.uniforms.uOpacity.value = latticeOpacity
+    res.surface.uniforms.uOpacity.value = lattice.current?.visible ? latticeOpacity : 0
+    res.surface.uniforms.uRim.value = 1
 
-    // The Sun, once we have zoomed in on it.
-    const sunScale = solarRadius / V
+    // The Sun, from the start of the fly-in to it. While far away it is drawn
+    // at least ~1.4 degrees across, so it reads as the star we are heading for,
+    // with its reflection approaching (an exaggeration).
     if (sun.current) {
-      sun.current.visible = p > 0.75 && p < P.earth + 0.01 && sunScale > 1e-5
       sun.current.position.set((model.S[0] - F[0]) / V, (model.S[1] - F[1]) / V, (model.S[2] - F[2]) / V)
+      const sunScale = Math.max(solarRadius / V, 0.012 * frame.camera.position.distanceTo(sun.current.position))
+      sun.current.visible = p > P.toSun && p < P.earth + 0.005
       sun.current.scale.setScalar(sunScale)
     }
 
     // Earth, a light-time of 8.3 minutes further along the edge's path.
     const earthScale = earthRadius / V
     if (earth.current) {
-      earth.current.visible = p > P.earth - 0.005 && p < P.after + 0.03 && earthScale > 1e-5
+      earth.current.visible = p > P.earth - 0.005 && p < P.after && earthScale > 1e-5
       earth.current.position.set((model.E[0] - F[0]) / V, (model.E[1] - F[1]) / V, (model.E[2] - F[2]) / V)
       earth.current.scale.setScalar(earthScale)
     }

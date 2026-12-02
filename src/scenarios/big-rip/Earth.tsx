@@ -136,7 +136,7 @@ const surfaceFragment = /* glsl */ `
     // Sun glint on water and a thin blue limb of air.
     vec3 h = normalize(uSunDir + vView);
     col += ocean * uSunColor * pow(max(dot(n, h), 0.0), 60.0) * 0.6;
-    float rim = pow(1.0 - max(dot(n, vView), 0.0), 3.0);
+    float rim = pow(1.0 - clamp(dot(n, vView), 0.0, 1.0), 3.0);
     col += vec3(0.18, 0.35, 0.9) * rim * (dot(light, vec3(0.33)) * 1.4 + 0.02);
 
     // Exposed interior once the outer layers have gone: hot rock glows at its
@@ -181,8 +181,9 @@ const debrisVertex = /* glsl */ `
     gl_Position = projectionMatrix * mv;
     vec4 clipBefore = projectionMatrix * modelViewMatrix * vec4(pieceAt(uLogDt + uLookback, rel), 1.0);
     float px = size * uSizeScale * length(modelMatrix[0].xyz) * projectionMatrix[1][1] * uResolution.y * 0.5 / max(-mv.z, 1e-6);
-    float dim = clamp(px / 1.3, 0.0, 1.0);
-    float spread = setStreak(gl_Position, clipBefore, max(px, 1.3));
+    float minPx = 1.3 * uPixelRatio;
+    float dim = clamp(px / minPx, 0.0, 1.0);
+    float spread = setStreak(gl_Position, clipBefore, max(px, minPx));
     #include <logdepthbuf_vertex>
 
     vec3 col = color;
@@ -235,7 +236,7 @@ function glowOf(tKelvin: number): [number, number, number] {
   return [rgb[0] * level, rgb[1] * level, rgb[2] * level]
 }
 
-const PIECES = 110_000
+const PIECES = 80_000
 
 function makeDebris(seed: number) {
   const rng = createRng(deriveSeed(seed, 'big-rip-earth'))

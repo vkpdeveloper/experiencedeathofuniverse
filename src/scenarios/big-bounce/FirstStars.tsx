@@ -51,6 +51,7 @@ export function FirstStars({ web, seed }: { web: GalaxyInstances; seed: number }
           uAge: { value: 0 },
           uSpacing: { value: 1 },
           uViewportHeight: { value: 1000 },
+          uPixelRatio: { value: 1 },
         },
         vertexShader: /* glsl */ `
           attribute float size;
@@ -59,17 +60,19 @@ export function FirstStars({ web, seed }: { web: GalaxyInstances; seed: number }
           uniform float uAge;
           uniform float uSpacing;
           uniform float uViewportHeight;
+          uniform float uPixelRatio;
           varying vec3 vColor;
           varying float vDim;
           void main() {
             vec4 mv = modelViewMatrix * vec4(position * uSpacing, 1.0);
             gl_Position = projectionMatrix * mv;
-            float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z;
+            // CSS pixels, so clusters look the same on 1x and 3x screens.
+            float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z / uPixelRatio;
             vDim = clamp(px / 1.6, 0.0, 1.0);
             vDim *= vDim;
             // Ignition: a quick brightening as each cluster's first stars switch on.
             vDim *= smoothstep(birth, birth + 0.05, uAge);
-            gl_PointSize = clamp(px, 1.6, 40.0);
+            gl_PointSize = clamp(px, 1.6, 40.0) * uPixelRatio;
             vColor = color;
           }
         `,
@@ -108,6 +111,7 @@ export function FirstStars({ web, seed }: { web: GalaxyInstances; seed: number }
     u.uAge.value = look.newAge
     u.uSpacing.value = look.newWebSpacing
     u.uViewportHeight.value = state.size.height * state.viewport.dpr
+    u.uPixelRatio.value = state.viewport.dpr
   })
 
   return <points geometry={geometry} material={material} frustumCulled={false} />

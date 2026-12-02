@@ -307,6 +307,7 @@ export function createShedMaterial() {
       uColor: { value: new Color(1, 0.4, 0.1) },
       uSize: { value: 0.025 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -322,6 +323,8 @@ export function createShedMaterial() {
       uniform float uDensity;
       uniform float uSize;
       uniform float uViewportHeight;
+      // Minimum sizes are in CSS pixels, so phones (dpr 3) see the same particles.
+      uniform float uPixelRatio;
       varying float vAlpha;
       void main() {
         float speed = 0.6 + 0.8 * fract(seed * 13.7);
@@ -340,8 +343,8 @@ export function createShedMaterial() {
         vec4 mv = modelViewMatrix * vec4(dir * r * uRadius, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = uSize * uRadius * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        float dim = clamp(px / 1.5, 0.0, 1.0);
-        gl_PointSize = clamp(px, 1.5, 24.0);
+        float dim = clamp(px / (1.5 * uPixelRatio), 0.0, 1.0);
+        gl_PointSize = clamp(px, 1.5 * uPixelRatio, 24.0 * uPixelRatio);
         vAlpha = a * dim * dim;
         #include <logdepthbuf_vertex>
       }
@@ -376,6 +379,7 @@ export function createBurstMaterial() {
       uBrightness: { value: 2 },
       uSize: { value: 0.05 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -387,6 +391,8 @@ export function createBurstMaterial() {
       uniform float uReach;
       uniform float uSize;
       uniform float uViewportHeight;
+      // Minimum sizes are in CSS pixels, so phones (dpr 3) see the same particles.
+      uniform float uPixelRatio;
       varying float vAlpha;
       void main() {
         float t = clamp(uAge, 0.0, 1.0);
@@ -395,8 +401,8 @@ export function createBurstMaterial() {
         vec4 mv = modelViewMatrix * vec4(dir * (uStart + speed * travel * uReach), 1.0);
         gl_Position = projectionMatrix * mv;
         float px = uSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        gl_PointSize = clamp(px, 1.5, 5.0);
-        vAlpha = (uAge < 0.0 || uAge > 1.0) ? 0.0 : pow(1.0 - t, 1.6) * clamp(px / 1.5, 0.3, 1.0);
+        gl_PointSize = clamp(px, 1.5 * uPixelRatio, 5.0 * uPixelRatio);
+        vAlpha = (uAge < 0.0 || uAge > 1.0) ? 0.0 : pow(1.0 - t, 1.6) * clamp(px / (1.5 * uPixelRatio), 0.3, 1.0);
         #include <logdepthbuf_vertex>
       }
     `,

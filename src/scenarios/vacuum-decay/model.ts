@@ -3,7 +3,8 @@ import { c, megaparsec, secondsPerYear } from '../../engine/physics/constants'
 import { integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
 import { createRng, deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
-import { makeCosmicWeb } from '../../engine/universe/cosmicWeb'
+import { makeCosmicWeb, type GalaxyInstances } from '../../engine/universe/cosmicWeb'
+import { ATLAS_GRID } from '../../engine/universe/galaxyAtlas'
 
 // Physical model of one vacuum-decay event, as a pure function of timeline
 // progress. Source for every number: docs/universe-deaths/08-false-vacuum-decay.md.
@@ -27,7 +28,7 @@ const MPC_PER_S = c / megaparsec
 
 // Real LambdaCDM expansion (Planck 2018) while the wall travels. The wall moves
 // on a light ray, so its comoving radius is chi(t) = integral of c dt / a.
-const history = integrateExpansion(lambdaCdm(), { untilGyr: 3, steps: 3000 })
+const history = integrateExpansion(lambdaCdm(), { untilGyr: 4, steps: 4000 })
 const chiTable = (() => {
   const s = history.samples
   const chi = new Float64Array(s.length)
@@ -114,6 +115,37 @@ function rotateXYZ([x, y, z]: Vec3, [ax, ay, az]: Vec3): Vec3 {
 /** Comoving position of the nucleation event (Mpc, Sun at origin). */
 export const nucleation = add(layout.victimCenter, rotateXYZ(layout.nucleationLocal, layout.victimTilt))
 export const nucleationDistanceMpc = len(nucleation)
+/**
+ * The doomed galaxy's neighbours, out to 60 Mpc. Real galaxies cluster with a
+ * correlation function close to r^-1.8 (Peebles), so the count within r grows
+ * as r^1.2: at every zoom of the sweep there are galaxies at the wall's edge.
+ * The first few are dwarf satellites within 250 kpc, like the Magellanic Clouds.
+ */
+export const neighbours = makeNeighbours(deriveSeed(sessionSeed, 'vacuum-neighbours'), 4000, 60)
+
+function makeNeighbours(seed: number, count: number, dwarfs: number): GalaxyInstances {
+  const rng = createRng(seed)
+  const offsets = new Float32Array(count * 3)
+  const sizes = new Float32Array(count)
+  const rotations = new Float32Array(count)
+  const cells = new Float32Array(count)
+  const tilts = new Float32Array(count)
+  const brightness = new Float32Array(count)
+  for (let i = 0; i < count; i++) {
+    const dwarf = i < dwarfs
+    // Inverse CDF of N(<r) ~ r^1.2. Big neighbours no closer than 0.25 Mpc
+    // (Andromeda is 0.77); dwarfs from 30 kpc (the Clouds are at 50 to 60).
+    const r = dwarf ? 0.03 + 0.22 * rng.next() ** (1 / 1.2) : Math.max(0.25, 60 * rng.next() ** (1 / 1.2))
+    offsets.set(add(layout.victimCenter, scale(rng.direction(), r)), i * 3)
+    sizes[i] = (dwarf ? 0.006 : 0.035) * Math.exp(rng.normal() * 0.45)
+    rotations[i] = rng.range(0, Math.PI * 2)
+    cells[i] = rng.int(0, ATLAS_GRID * ATLAS_GRID)
+    tilts[i] = rng.range(0.15, 1)
+    brightness[i] = Math.exp(rng.normal() * 0.5)
+  }
+  return { offsets, sizes, rotations, cells, tilts, brightness, count, clusters: [] }
+}
+
 /** Unit vector from us toward where the wall comes from. */
 export const wallDirection = scale(nucleation, 1 / nucleationDistanceMpc)
 /** Cosmic time (Gyr after "today") when the wall reaches the Sun. */
@@ -125,23 +157,27 @@ const arrivalA = history.aAt(arrivalGyr)
 
 /** Progress marks for the story beats. */
 export const P = {
-  nucleate: 0.09,
-  sweepStart: 0.27,
+  nucleate: 0.105,
+  sweepStart: 0.24,
   sweepEnd: 0.47,
   seenStart: 0.575,
-  seenEnd: 0.615,
-  earth: 0.665,
-  arrive: 0.9,
-  far: 0.95,
+  seenEnd: 0.61,
+  earth: 0.64,
+  /** Earth's last day starts here (before it, the spin is a time-lapse). */
+  lastDay: 0.73,
+  lastSecond: 0.765,
+  arrive: 0.85,
+  /** End of the black beat after the wall passes. */
+  far: 0.862,
 }
 
 /** Time since nucleation, log10(seconds): sub-Planckian start, then a galaxy-crossing. */
 const logSinceNucleation = keyframes([
   [P.nucleate, Math.log10(1e-42)],
-  [0.13, 0], // 1 s
-  [0.15, Math.log10(secondsPerYear)], // 1 year
-  [0.18, Math.log10(1000 * secondsPerYear)],
-  [0.235, Math.log10(2.2e5 * secondsPerYear)], // the wall has crossed its home galaxy
+  [0.12, 0], // 1 s
+  [0.13, Math.log10(secondsPerYear)], // 1 year
+  [0.15, Math.log10(1000 * secondsPerYear)],
+  [0.205, Math.log10(2.2e5 * secondsPerYear)], // the wall has crossed its home galaxy
   [P.sweepStart, Math.log10(1e7 * secondsPerYear)],
 ])
 
@@ -150,12 +186,12 @@ const logUntilArrival = keyframes([
   [P.sweepEnd, Math.log10(3e7 * secondsPerYear)],
   [P.seenStart, Math.log10(1e6 * secondsPerYear)],
   [P.earth, Math.log10(1000 * secondsPerYear)],
-  [0.73, Math.log10(secondsPerYear)],
-  [0.775, Math.log10(86400)],
-  [0.8, 0], // 1 second
-  [0.83, Math.log10(0.0425)], // Earth's diameter in light-time
-  [0.86, Math.log10(7e-9)], // a 2 m person in light-time
-  [0.895, Math.log10(MAX_WARNING_S)],
+  [0.69, Math.log10(secondsPerYear)],
+  [P.lastDay, Math.log10(86400)],
+  [P.lastSecond, 0], // 1 second
+  [0.79, Math.log10(0.0425)], // Earth's diameter in light-time (dossier: 43 ms)
+  [0.815, Math.log10(7e-9)], // a 2 m person in light-time (dossier: 7 ns)
+  [0.845, Math.log10(MAX_WARNING_S)],
   [P.arrive, -44],
 ])
 
@@ -164,6 +200,9 @@ const logSinceArrival = keyframes([
   [P.arrive, -9],
   [P.far, Math.log10(1e6 * secondsPerYear)],
 ])
+
+/** Years shown in the far view after the black beat. */
+const FAR_SPAN_YEARS = 1.5e9
 
 export type VacuumState = {
   phase: 'before' | 'growing' | 'after'
@@ -228,11 +267,11 @@ export function vacuumState(p: number): VacuumState {
       seen,
     }
   }
-  // After arrival: log clock through the black, then 300 Myr of the far view.
+  // After arrival: log clock through the black, then 1.5 Gyr of the far view.
   const after =
     p < P.far
       ? 10 ** logSinceArrival(p)
-      : (1e6 + ((p - P.far) / (1 - P.far)) * 3e8) * secondsPerYear
+      : (1e6 + ((p - P.far) / (1 - P.far)) * FAR_SPAN_YEARS) * secondsPerYear
   const tGyr = arrivalGyr + after / SECONDS_PER_GYR
   const a = history.aAt(tGyr)
   const radius = chiAt(tGyr)

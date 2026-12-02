@@ -61,6 +61,7 @@ export function createVacuumFieldMaterial(seed: number, bubble: BubbleUniforms) 
       uSizeScale: { value: 1 },
       uFadeDistance: { value: 1600 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
       uAtlas: { value: createGalaxyAtlas(seed) },
     },
     vertexShader: /* glsl */ `
@@ -74,6 +75,7 @@ export function createVacuumFieldMaterial(seed: number, bubble: BubbleUniforms) 
       uniform float uSizeScale;
       uniform float uFadeDistance;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec2 vUv;
       varying float vLight;
       ${BUBBLE_GLSL}
@@ -85,7 +87,8 @@ export function createVacuumFieldMaterial(seed: number, bubble: BubbleUniforms) 
         float dist = length(mv.xyz);
         float worldSize = gSize * uSizeScale;
         float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-4);
-        float minPx = 1.6;
+        // 1.6 CSS pixels, so phones (dpr 2-3) see the same deep field as desktops.
+        float minPx = 1.6 * uPixelRatio;
         float flux = clamp(px / minPx, 0.0, 1.0);
         float scale = max(px, minPx) / max(px, 1e-6);
         vec2 corner = position.xy;
@@ -129,6 +132,7 @@ export function createVacuumStarMaterial(bubble: BubbleUniforms, { opacity = 1, 
       uSizeScale: { value: 1 },
       uMinPixels: { value: minPixels },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       attribute float size;
@@ -136,6 +140,7 @@ export function createVacuumStarMaterial(bubble: BubbleUniforms, { opacity = 1, 
       uniform float uSizeScale;
       uniform float uMinPixels;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying vec3 vColor;
       varying float vDim;
       ${BUBBLE_GLSL}
@@ -146,9 +151,10 @@ export function createVacuumStarMaterial(bubble: BubbleUniforms, { opacity = 1, 
         gl_Position = projectionMatrix * mv;
         if (vis < 0.001) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         float px = size * uSizeScale * projectionMatrix[1][1] * uViewportHeight * 0.5 / -mv.z;
-        vDim = clamp(px / uMinPixels, 0.0, 1.0);
+        float minPx = uMinPixels * uPixelRatio; // CSS pixels
+        vDim = clamp(px / minPx, 0.0, 1.0);
         vDim *= vDim * vis;
-        gl_PointSize = max(px, uMinPixels);
+        gl_PointSize = max(px, minPx);
         vColor = color;
       }
     `,
@@ -183,14 +189,20 @@ export function createWallMaterial(bubble: BubbleUniforms) {
     uniforms: {
       uSeen: bubble.uSeen,
       uIntensity: { value: 1 },
+      uPhase: { value: 0 },
+      uEdge: { value: 0.7 },
+      uShell: { value: 0.006 },
+      uEdgePower: { value: 6 },
       uColor: { value: new Color(0.55, 0.62, 1.0) },
     },
     vertexShader: /* glsl */ `
       varying vec3 vNormal;
       varying vec3 vWorld;
+      varying vec3 vObject;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
+        vObject = position;
         vNormal = normalize(mat3(modelMatrix) * normal);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
@@ -198,14 +210,24 @@ export function createWallMaterial(bubble: BubbleUniforms) {
     fragmentShader: /* glsl */ `
       uniform float uSeen;
       uniform float uIntensity;
+      uniform float uPhase;
+      uniform float uEdge;
+      uniform float uShell;
+      uniform float uEdgePower;
       uniform vec3 uColor;
       varying vec3 vNormal;
       varying vec3 vWorld;
+      varying vec3 vObject;
       void main() {
         vec3 v = normalize(cameraPosition - vWorld);
         float mu = abs(dot(normalize(vNormal), v));
+        // Limb-brightened thin shell, plus slow travelling bands so the wall
+        // visibly moves. Both are a guide for the eye: the real wall is a
+        // field gradient about 10^-34 m thick and gives off no light ahead.
         float shell = min(1.0 / max(mu, 0.008), 125.0);
-        vec3 col = uColor * 0.0036 * shell;
+        float edge = pow(1.0 - mu, uEdgePower);
+        float bands = 0.7 + 0.3 * sin(vObject.x * 9.0 + uPhase) * sin(vObject.y * 7.0 - uPhase * 0.7) * sin(vObject.z * 11.0 + uPhase * 1.3);
+        vec3 col = uColor * (uShell * shell + uEdge * edge) * bands;
         gl_FragColor = vec4(col * uIntensity * (1.0 - uSeen), 1.0);
       }
     `,
@@ -239,12 +261,13 @@ export function createOverlayMaterial() {
  */
 export function createMarkerMaterial() {
   return new ShaderMaterial({
-    uniforms: { uAlpha: { value: 0 }, uColor: { value: new Color(0.55, 0.62, 1.0) }, uPixelRatio: { value: 1 } },
+    uniforms: { uAlpha: { value: 0 }, uSize: { value: 10 }, uColor: { value: new Color(0.55, 0.62, 1.0) }, uPixelRatio: { value: 1 } },
     vertexShader: /* glsl */ `
       uniform float uPixelRatio;
+      uniform float uSize;
       void main() {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = 16.0 * uPixelRatio;
+        gl_PointSize = uSize * uPixelRatio;
       }
     `,
     fragmentShader: /* glsl */ `

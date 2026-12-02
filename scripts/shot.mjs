@@ -1,6 +1,6 @@
 // Screenshots of the running dev server, for checking scenes without a human.
 //
-//   node scripts/shot.mjs <route> [progress ...] [--seed=7] [--size=1440x900] [--wait=2500] [--out=dir]
+//   node scripts/shot.mjs <route> [progress ...] [--seed=7] [--size=1440x900] [--dpr=1] [--wait=2500] [--out=dir]
 //
 //   node scripts/shot.mjs big-rip 0 0.25 0.5 0.75 0.98
 //   node scripts/shot.mjs menu --size=390x844
@@ -35,7 +35,8 @@ const browser = await chromium.launch({
   // ANGLE on EGL is the backend that gets real GPU WebGL2 in headless Chrome on this Linux box.
   args: ['--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist'],
 })
-const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
+const dpr = Number(flag('dpr', '1'))
+const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr })
 const errors = []
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 page.on('pageerror', (e) => errors.push(String(e)))

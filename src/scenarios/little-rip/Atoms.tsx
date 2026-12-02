@@ -23,7 +23,7 @@ import {
 // electrons. The pull is the same in every direction, so a freed electron's
 // cloud does not fly off to one side: it balloons outward as a thinning shell.
 
-export const ATOMS_WINDOW = [0.628, 0.645, 0.775, 0.79] as const
+export const ATOMS_WINDOW = [0.628, 0.645, 0.762, 0.776] as const
 
 const PER_ELECTRON = 7000
 const H2_CENTER = new Vector3(-3.4, 0.9, -1.8)
@@ -84,6 +84,8 @@ function createElectronMaterial() {
       uDim: { value: [1, 1, 1] },
       uOpacity: { value: 1 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
+      uSpin: { value: 0 },
     },
     vertexShader: /* glsl */ `
       attribute float aGroup;
@@ -93,15 +95,23 @@ function createElectronMaterial() {
       uniform float uF[3];
       uniform float uDim[3];
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
+      uniform float uSpin;
       varying float vLight;
       void main() {
         int g = int(aGroup + 0.5);
-        vec3 p = uAnchor[int(aAnchor + 0.5)] + position * uF[g];
+        // An orbital is a standing wave, not a moving thing; the slow churn
+        // (each sample circling at its own rate) keeps the cloud alive on screen
+        // without changing its density.
+        float a = uSpin * (aShade - 1.0) * 2.5;
+        vec3 q = vec3(cos(a) * position.x - sin(a) * position.z, position.y, sin(a) * position.x + cos(a) * position.z);
+        vec3 p = uAnchor[int(aAnchor + 0.5)] + q * uF[g];
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
         float px = 0.05 * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        gl_PointSize = max(px, 1.5);
-        vLight = aShade * uDim[g] * min(1.0, px / 1.5);
+        float minPx = 1.5 * uPixelRatio;
+        gl_PointSize = max(px, minPx);
+        vLight = aShade * uDim[g] * min(1.0, px / minPx);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -204,6 +214,8 @@ export function Atoms() {
     dim[2] = Math.exp(-0.5 * folds(RELEASE.helium2))
     res.electronMaterial.uniforms.uOpacity.value = stage.opacity
     res.electronMaterial.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
+    res.electronMaterial.uniforms.uPixelRatio.value = state.viewport.dpr
+    res.electronMaterial.uniforms.uSpin.value = p * 60
 
     const pos = res.nuclei.getAttribute('position') as BufferAttribute
     pos.setXYZ(0, heAnchor.x, heAnchor.y, heAnchor.z)

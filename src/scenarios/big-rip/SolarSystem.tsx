@@ -32,7 +32,6 @@ const bodyVertex = /* glsl */ `
   ${ORBIT_GLSL}
   attribute vec3 color;
   attribute float px;
-  uniform float uPixelRatio;
   uniform float uSun;
   uniform float uPlanets;
   varying vec3 vColor;
@@ -155,7 +154,6 @@ export function SolarSystem({ seed, redshift }: { seed: number; redshift: Textur
         uniforms: {
           ...tearUniforms(redshift),
           uOpacity: { value: 1 },
-          uPixelRatio: { value: 1 },
           uSun: { value: 1 },
           uPlanets: { value: 1 },
         },
@@ -181,7 +179,7 @@ export function SolarSystem({ seed, redshift }: { seed: number; redshift: Textur
     [bodies, trails, materials],
   )
 
-  useFrame((state) => {
+  useFrame(() => {
     const g = group.current
     if (!g) return
     const fade = viewBand(9.5, 16.5, 1)
@@ -193,7 +191,6 @@ export function SolarSystem({ seed, redshift }: { seed: number; redshift: Textur
     const [body, trail] = materials
     body.uniforms.uSun.value = sunFade
     body.uniforms.uPlanets.value = fade
-    body.uniforms.uPixelRatio.value = state.viewport.dpr
     trail.uniforms.uOpacity.value = fade
     trail.uniforms.uTrail.value = Math.max(0, logDtAt(Math.max(0, frame.p - 0.012)) - frame.logDt)
   })

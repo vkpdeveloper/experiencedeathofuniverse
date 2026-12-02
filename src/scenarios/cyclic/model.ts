@@ -3,8 +3,7 @@ import { clamp, keyframes, lerp, smoothstep } from '../../engine/mapping'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { hubbleSI, planck2018, secondsPerYear } from '../../engine/physics/constants'
 import { hubbleRatio, integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
-import { formatSeconds, formatTemperature, formatYears, powerOfTen } from '../../engine/physics/format'
-import type { Readout } from '../../engine/types'
+import { formatSeconds, formatYears } from '../../engine/physics/format'
 
 // One consistent model: the original cyclic universe of Steinhardt & Turok
 // (2002), Science 296, 1436 and PRD 65, 126003 (arXiv:hep-th/0111098).
@@ -65,7 +64,7 @@ const AGE_S = 10 ** logT[TABLE - 1]
 const CYCLE_YEARS = BANG_YEARS + AGE_S / YEAR
 
 /** Scale factor of the new universe (1 when it looks like today) at a time since its bang. */
-export function newScaleFactor(seconds: number) {
+function newScaleFactor(seconds: number) {
   const x = Math.log10(seconds)
   if (x <= logT[0]) return Math.exp(lnA[0]) * 10 ** ((x - logT[0]) / 2)
   if (x >= logT[TABLE - 1]) return 1
@@ -175,70 +174,22 @@ export function temperature(m: Moment) {
   return Math.min(T_PEAK, planck2018.tCmb / newScaleFactor(m.seconds))
 }
 
-/** Hubble rate in 1/s (negative while contracting). */
-function hubble(m: Moment) {
-  if (!m.before) {
-    // Kinetic phase between collision and reheating: a ∝ t^(1/3).
-    if (m.seconds < REHEAT_S) return 1 / (3 * m.seconds)
-    return H0 * hubbleRatio(components, newScaleFactor(m.seconds))
-  }
-  const years = m.yearsFromNow - m.base * CYCLE_YEARS
-  if (years <= ACCEL_END_YEARS) return H0 * history.hAt(years / 1e9)
-  const hEnd = H0 * history.hAt(ACCEL_END_YEARS / 1e9)
-  // Deceleration to H = 0 (illustrative shape between published stages 2 and 3).
-  if (m.seconds > TURN_TAU) return hEnd * ((m.seconds - TURN_TAU) / (GYR - TURN_TAU)) ** 1.5
-  // Ekpyrotic contraction: H = -p / tau, eased in from H = 0 at the turnaround.
-  return -(P_EKP / m.seconds) * (1 - (m.seconds / TURN_TAU) ** 2)
-}
-
 /**
- * Potential energy of the brane field relative to today's dark energy.
- * Deep in the well the scaling solution gives V = -2 / (c^2 t^2) in units
- * 8 pi G = 1 (Lehners 2008, eq. 20), and today's dark energy is 3 H0^2 omegaLambda.
+ * Rounds before formatting, so the engine's powerOfTen never shows a mantissa
+ * of 10 (9.99e-36 would print as "10 × 10⁻³⁶").
  */
-const wellDepth = (seconds: number) => -2 / (3 * C ** 2 * planck2018.omegaLambda * (H0 * seconds) ** 2)
-
-function darkEnergy(m: Moment) {
-  if (!m.before) return m.seconds < REHEAT_S ? wellDepth(m.seconds) : 1
-  const years = m.yearsFromNow - m.base * CYCLE_YEARS
-  if (years <= ACCEL_END_YEARS) return lerp(1, 0.3, smoothstep(ACCEL_END_YEARS - 2e9, ACCEL_END_YEARS, years))
-  if (m.seconds > TURN_TAU) return lerp(0.3, wellDepth(TURN_TAU), smoothstep(GYR, TURN_TAU, m.seconds))
-  return wellDepth(m.seconds)
-}
-
-/**
- * Rounds to two significant figures first, so the engine's powerOfTen never
- * shows a mantissa of 10 (9.99e-36 would print as "10 × 10⁻³⁶").
- */
-const tidy = (x: number) => Number(x.toPrecision(2))
 const formatDuration = (seconds: number) =>
-  seconds >= YEAR ? formatYears(Number((seconds / YEAR).toPrecision(3))) : formatSeconds(tidy(seconds))
+  seconds >= YEAR ? formatYears(Number((seconds / YEAR).toPrecision(3))) : formatSeconds(Number(seconds.toPrecision(2)))
 
-function formatDarkEnergy(x: number) {
-  if (x >= 0.995) return 'Same as today'
-  if (x >= 0) return `${Math.round(x * 100)}% of today`
-  const v = -x
-  return v < 1000 ? `−${tidy(v)} × today` : `−${powerOfTen(tidy(v))} × today`
-}
-
-function formatRate(h: number) {
-  if (Math.abs(h) < 1e-4 * H0) return 'Standing still'
-  return `${h > 0 ? 'Grows' : 'Shrinks'} 1% every ${formatDuration(0.01 / Math.abs(h))}`
-}
-
-export function readouts(p: number): Readout[] {
+/** Where we are in the cycle, in a few words. Universes after ours are numbered. */
+export function clock(p: number) {
   const m = momentAt(p)
-  let time: Readout
-  if (!m.before) time = { label: 'Since the bang', value: formatDuration(m.seconds) }
-  else if (m.vp < VP.accelEnd) time = { label: 'From now', value: m.yearsFromNow < 1e6 ? 'Today' : formatYears(m.yearsFromNow) }
-  else time = { label: 'Until collision', value: formatDuration(m.seconds) }
-  return [
-    time,
-    { label: 'Bangs since today', value: String(m.cycle) },
-    { label: 'Space', value: formatRate(hubble(m)) },
-    { label: 'Temperature', value: formatTemperature(tidy(temperature(m))) },
-    { label: 'Dark energy', value: formatDarkEnergy(darkEnergy(m)) },
-  ]
+  let text: string
+  if (!m.before) text = `${formatDuration(m.seconds)} old`
+  else if (m.vp >= VP.accelEnd) text = `${formatDuration(m.seconds)} to collision`
+  else if (m.cycle === 0) text = m.yearsFromNow < 1e6 ? 'Today' : `${formatYears(m.yearsFromNow)} from now`
+  else text = `${formatYears(m.yearsFromNow - m.base * CYCLE_YEARS + AGE_S / YEAR)} old`
+  return m.cycle === 0 ? text : `Universe ${m.cycle + 1}: ${text}`
 }
 
 // --- What the scene shows. Everything is a pure function of progress.
@@ -274,8 +225,23 @@ const glowAt = keyframes([
 export const GAP = 120
 const WRINKLE = 12
 const RIPPLE = 1.8
-const LOG_TAU_TODAY = log10(BANG_YEARS * YEAR)
-const LOG_SINCE_TODAY = log10(AGE_S)
+
+/**
+ * Gap between the branes. Its true size is unknown and tiny; here it is
+ * hugely enlarged and eased so the approach is always visibly moving, closing
+ * fastest in the final moments as the branes speed toward each other.
+ */
+export const gapAt = keyframes([
+  [0, GAP],
+  [VP.accelEnd, GAP * 0.93],
+  [VP.turn, GAP * 0.72],
+  [VP.ripples, GAP * 0.42],
+  [VP.kinetic, GAP * 0.04],
+  [VP.bang, 0],
+  [0.6, GAP * 0.25],
+  [VP.recombination, GAP * 0.75],
+  [VP.cycleEnd, GAP],
+])
 
 export type Look = {
   p: number
@@ -302,9 +268,12 @@ export type Look = {
   glow: number
   glowColor: [number, number, number]
   mottle: number
-  /** log10 years since our bang, and since the next one. */
-  oldAgeLog: number
-  newAgeLog: number
+  /** 0..1: energy of the approaching branes, which brightens the sheets. */
+  charge: number
+  /** 0..1: how visible the frozen quantum ripples are. */
+  rippleShow: number
+  /** Faint glow of the new universe's gas web through the dark ages (0..1). */
+  gas: number
   oldScale: number
   newScale: number
 }
@@ -314,10 +283,7 @@ export function lookAt(p: number): Look {
   const { vp } = m
   const before = m.before
 
-  // The gap shrinks steadily in log time to the collision, and springs open after.
-  const gap = before
-    ? GAP * clamp((log10(m.seconds) + 32) / (LOG_TAU_TODAY + 32))
-    : GAP * clamp((log10(m.seconds) + 32) / (LOG_SINCE_TODAY + 32))
+  const gap = gapAt(vp)
 
   // Lumps and curvature come with structure. The squeeze crushes them: the
   // ekpyrotic energy grows as a^-(c^2) against a^-6 for anisotropy (Lehners
@@ -344,38 +310,40 @@ export function lookAt(p: number): Look {
     // Galaxies redden and dim as their big stars die, then the collision vaporizes them.
     const fade = keyframes([
       [0, 1],
-      [VP.accelEnd, 0.3],
-      [VP.kinetic, 0.25],
+      [VP.accelEnd, 0.5],
+      [VP.kinetic, 0.35],
       [VP.bang - 0.004, 0],
     ])(vp)
     dotBright = fade
     homeBright = fade
     dotTemperature = lerp(5200, 3300, smoothstep(0, VP.accelEnd, vp))
   } else {
-    const form = smoothstep(VP.firstStars, VP.cycleEnd - 0.02, vp)
+    const form = smoothstep(VP.firstStars - 0.01, VP.cycleEnd - 0.04, vp)
     dotBright = form
     homeBright = form
     dotTemperature = lerp(9000, 5200, smoothstep(VP.firstStars, VP.cycleEnd, vp))
   }
 
   const T = temperature(m)
-  const glow = before ? 1 : glowAt(log10(T))
+  // A brief flash as the branes meet, then the glow follows the temperature.
+  const flash = before ? 0 : 0.5 * (1 - smoothstep(VP.bang, VP.bang + 0.014, vp))
+  const glow = before ? 1 : glowAt(log10(T)) * (1 + flash)
   const glowColor = blackbodyRgb(T)
-  const mottle = before ? 0.35 : lerp(0.35, 0.6, smoothstep(0.64, VP.recombination, vp))
+  const mottle = before ? 0.5 : lerp(0.5, 0.65, smoothstep(0.64, VP.recombination, vp))
 
   let sheets: number
-  if (m.loop) sheets = smoothstep(VP.cycleEnd, VP.cycleEnd + 0.012, p)
-  else sheets = smoothstep(0.205, 0.235, p) * (1 - smoothstep(0.706, 0.726, p))
-
-  const oldYears = m.loop ? 0 : m.yearsFromNow
-  const sinceYears = before ? 1 : m.seconds / YEAR
+  // The sheets return just before the repeating chapter, so the camera has
+  // them to glide back to.
+  const returning = smoothstep(VP.cycleEnd - 0.014, VP.cycleEnd + 0.004, p)
+  if (m.loop) sheets = returning
+  else sheets = smoothstep(0.2, 0.218, p) * (1 - smoothstep(0.705, 0.722, p)) + returning
 
   return {
     p,
     m,
     sheets,
     oldUniverse: m.loop ? 0 : 1 - smoothstep(0.215, 0.24, p),
-    newUniverse: smoothstep(0.726, 0.745, p) * (1 - smoothstep(0.884, 0.9, p)),
+    newUniverse: smoothstep(0.708, 0.724, p) * (1 - smoothstep(0.884, 0.9, p)),
     gap,
     wrinkle,
     ripple,
@@ -390,11 +358,13 @@ export function lookAt(p: number): Look {
     glow,
     glowColor,
     mottle,
-    oldAgeLog: log10(AGE_S / YEAR + oldYears),
-    newAgeLog: log10(Math.max(sinceYears, 1)),
+    charge: before ? clamp(1 - gap / (GAP * 0.93)) ** 1.5 : 0,
+    rippleShow: before ? smoothstep(VP.ripples - 0.02, VP.kinetic, vp) : 1 - smoothstep(VP.bang, 0.62, vp),
+    // The dark ages are truly dark (the gas glows only in radio and infrared).
+    // The web is drawn faintly here so the screen never goes black.
+    gas: m.loop ? 0 : smoothstep(0.7, 0.715, p) * (1 - smoothstep(0.745, 0.79, p)),
     oldScale: before && !m.loop ? scaleBefore(m) : 1,
-    newScale: before ? 1e-30 : newScaleFactor(m.seconds),
+    newScale: m.loop ? 1 : before ? 1e-30 : newScaleFactor(m.seconds),
   }
 }
 
-export const AGE_YEARS = AGE_S / YEAR

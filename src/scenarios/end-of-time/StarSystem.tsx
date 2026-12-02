@@ -182,7 +182,8 @@ function createPlanetMaterial() {
           }
         }
         // Smeared: the star has circled many times during this frame.
-        float around = sqrt(max(1.0 - pow(dot(n, uOrbitAxis), 2.0), 0.0)) / 3.14159;
+        float along = dot(n, uOrbitAxis);
+        float around = sqrt(max(1.0 - along * along, 0.0)) / 3.14159;
         float light = mix(direct * shade, around, uLightSmear);
         float mu = max(dot(normalize(vNormalView), normalize(-vView)), 0.0);
         light *= 0.5 + 0.5 * sqrt(mu);
@@ -315,19 +316,22 @@ function createStarMaterial() {
       uRadius: { value: SOLAR_RADIUS_AU * AU_IN_KPC },
       uIntensity: { value: 1 },
       uViewportHeight: { value: 1000 },
+      uPixelRatio: { value: 1 },
     },
     vertexShader: /* glsl */ `
       ${CUT_GLSL}
       uniform float uRadius;
       uniform float uViewportHeight;
+      uniform float uPixelRatio;
       varying float vPx;
       varying float vSize;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
-        vPx = uRadius * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-12);
-        vSize = clamp(vPx * 40.0, 90.0, 900.0);
-        gl_PointSize = vSize;
+        // Everything below is in CSS pixels, so the glare looks the same on any screen.
+        vPx = uRadius * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-12) / uPixelRatio;
+        vSize = clamp(vPx * 40.0, 90.0, 500.0);
+        gl_PointSize = vSize * uPixelRatio;
         if (cutSide(mv.xyz) > 0.0 || mv.z > 0.0) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           gl_PointSize = 0.0;
@@ -457,6 +461,7 @@ export function StarSystem() {
     assets.starMaterial.uniforms.uRadius.value = SOLAR_RADIUS_AU * Math.sqrt(luminosity) * AU_IN_KPC
     assets.starMaterial.uniforms.uIntensity.value = 2.2 * luminosity
     assets.starMaterial.uniforms.uViewportHeight.value = state.size.height * state.viewport.dpr
+    assets.starMaterial.uniforms.uPixelRatio.value = state.viewport.dpr
 
     const orbitSmear = smear(p, planetPeriodYears)
     assets.starTrail.uniforms.uOpacity.value = orbitSmear * 0.5

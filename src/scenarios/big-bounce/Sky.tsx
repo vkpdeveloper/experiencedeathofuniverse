@@ -52,10 +52,12 @@ export function Sky({ seed }: { seed: number }) {
             vec3 q = d * 2.2 + uSeed + vec3(0.0, uDrift * 0.35, uTime * 0.004);
             float turb = fbm(q + 0.6 * vec3(fbm(q * 1.3 + 4.0), fbm(q * 1.3 - 2.0), 0.0));
             // Frozen ripples: fixed after inflation, like the fluctuations in the real CMB.
-            float ripples = fbm(d * 6.0 + uSeed * 1.7) * 0.7 + snoise(d * 22.0 + uSeed) * 0.3;
+            float ripples = fbm(d * 3.2 + uSeed * 1.7) * 0.8 + snoise(d * 12.0 + uSeed) * 0.2;
             float n = mix(turb, ripples, uRipples);
-            // Contrast curve: dark lanes between bright, hot filaments.
-            vec3 col = uColor * uLevel * pow(max(0.0, 1.0 + uContrast * 2.0 * n), 1.6);
+            // Exponential contrast: dark lanes between bright, hot filaments,
+            // normalised so the average brightness stays near uLevel.
+            float k = uContrast * 2.6;
+            vec3 col = uColor * uLevel * exp(k * n - 0.08 * k * k);
             // Quantum grain: a cellular web of geometry quanta.
             if (uGrain > 0.001) {
               vec2 f = cellular(d * 9.0 + uSeed + vec3(0.0, 0.0, uDrift * 0.05));

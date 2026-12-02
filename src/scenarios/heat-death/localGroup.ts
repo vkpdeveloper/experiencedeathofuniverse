@@ -251,3 +251,20 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
   }
   return cloud
 }
+
+let cached: { seed: number; cloud: LocalGroupCloud } | undefined
+
+/** The cloud for this visit, built once and shared by the scene and the soundtrack. */
+export function localGroupFor(seed: number) {
+  if (cached?.seed !== seed) cached = { seed, cloud: makeLocalGroup(seed) }
+  return cached.cloud
+}
+
+/** log10(years) at which each stellar black hole evaporates, ascending. */
+export function blackHoleEtas(cloud: LocalGroupCloud) {
+  const etas: number[] = []
+  for (let i = 0; i < cloud.count; i++) {
+    if (cloud.fate[i * 4 + 1] === Remnant.BlackHole) etas.push(cloud.late[i * 4 + 2])
+  }
+  return etas.sort((a, b) => a - b)
+}
