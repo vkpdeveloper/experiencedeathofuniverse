@@ -144,7 +144,7 @@ function moonlight(p: number, dir: Vector3, color: Color) {
 }
 
 // Styles (constants so effects in Body do not re-run).
-const BH_GLOW = { core: 0.25, falloff: 0.18, haze: 0.08, ring: 0.9, ringRadius: 1.2, ringWidth: 0.09 }
+const BH_GLOW = { core: 0.3, falloff: 0.2, haze: 0.1, ring: 0.6, ringRadius: 1.2, ringWidth: 0.14 }
 const NS_GLOW = { core: 0.6, falloff: 0.12, haze: 0.1 }
 const WD_GLOW = { core: 0.5, falloff: 0.15, haze: 0.12 }
 const MOON_GLOW = { core: 0.35, falloff: 0.05, haze: 0.06 }

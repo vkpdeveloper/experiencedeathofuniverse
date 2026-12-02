@@ -18,7 +18,7 @@ function createMaterial() {
         vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
         vec3 n = normalize(mat3(modelMatrix * instanceMatrix) * normal);
         vec3 view = normalize(cameraPosition - world.xyz);
-        vRim = pow(1.0 - abs(dot(n, view)), 9.0);
+        vRim = 1.0 - abs(dot(n, view));
         gl_Position = projectionMatrix * viewMatrix * world;
       }
     `,
@@ -26,7 +26,11 @@ function createMaterial() {
       uniform float uOpacity;
       varying float vRim;
       void main() {
-        gl_FragColor = vec4(vec3(0.55, 0.7, 1.0) * vRim * uOpacity, 1.0);
+        // A soft wavefront that thickens toward its edge and melts away right
+        // at it, so each shell reads as a faint bubble and not a drawn circle.
+        float x = clamp(vRim, 0.0, 1.0);
+        float glow = pow(x, 5.0) * (1.0 - pow(x, 16.0)) * 0.9 + 0.03 * x * x;
+        gl_FragColor = vec4(vec3(0.55, 0.7, 1.0) * glow * uOpacity, 1.0);
       }
     `,
     transparent: true,

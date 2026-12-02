@@ -125,7 +125,8 @@ function createMaterial() {
         vec2 d = vUv * 2.0 - 1.0;
         float r = length(d);
         if (r > 1.0) discard;
-        float ring = exp(-pow((r - 0.36) / 0.07, 2.0)) + 0.18 * exp(-pow((r - 0.4) / 0.3, 2.0));
+        // A thin bright rim around a dark centre inside a wide soft halo, like a tiny eclipse.
+        float ring = 0.8 * exp(-pow((r - 0.3) / 0.04, 2.0)) + 0.3 * exp(-pow(max(r - 0.3, 0.0) / 0.28, 2.0)) * smoothstep(0.2, 0.3, r);
         float flash = exp(-r * r * 6.0);
         float ember = exp(-r * r * 16.0) + 0.25 * exp(-r * r * 4.0);
         gl_FragColor = vec4(vRing * ring + vFlash * flash + vEmber * ember, 1.0);

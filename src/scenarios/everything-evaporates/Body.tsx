@@ -192,6 +192,7 @@ export function Body({
     // The glow is ember light plus, for a hot white dwarf, its own heat glow.
     if (glowMesh.current) glowMesh.current.visible = alive
     glow.uniforms.uRadius.value = state.radius
+    glow.uniforms.uTime.value = three.clock.elapsedTime
     glow.uniforms.uColor.value.copy(ember).add(state.thermal)
 
     if (shedPoints.current) shedPoints.current.visible = alive && state.shed > 0 && state.glow > 0

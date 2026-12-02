@@ -146,7 +146,13 @@ export function createBraneMaterial(cold: Color) {
         // A faint, silky membrane: soft large-scale brightness variations plus
         // the comoving grid that shows space stretching and shrinking.
         // The silk drifts slowly with progress so the membrane is never still.
-        float silk = 0.7 + 0.6 * fbm(vXz * 0.018 + uSeedOff * 0.3 + uDrift * vec2(0.6, 0.35));
+        vec2 q = vXz * 0.018 + uSeedOff * 0.3 + uDrift * vec2(0.6, 0.35);
+        // The second pattern slides against the first, so the membrane seems to flow.
+        vec2 warp = vec2(fbm(q * 1.7 + 11.3 - uDrift * 0.2), fbm(q * 1.7 - 7.9 + uDrift * 0.15));
+        float silk = 0.7 + 0.6 * fbm(q + 0.4 * warp);
+        // Fine bright creases where the membrane folds, like light through rippled
+        // glass. They fade as the squeeze irons the folds out.
+        float veins = pow(clamp(1.0 - abs(fbm(q * 3.3 + 1.1 * warp + 3.0)) * 2.4, 0.0, 1.0), 3.0);
         float coldFade = 1.0 - smoothstep(0.02, 0.2, uGlow);
         float centre = 1.0 + 0.8 * exp(-r * r / 9000.0);
         float slope = 0.22 * min(vSlope, 1.0) * smoothstep(0.05, 0.3, vFacing);
@@ -160,10 +166,13 @@ export function createBraneMaterial(cold: Color) {
         // sheets whiten (a visual cue, not a literal glow). Once they overlap
         // each one dims so the pair stays readable rather than a white wall.
         vec3 tone = mix(uCold, vec3(0.75, 0.82, 1.0), 0.5 * uCharge);
-        vec3 cold = tone * (0.11 * silk * centre + 0.09 * lines + slope + seeds) * (1.0 - 0.35 * uCharge) * coldFade * grazing;
+        vec3 cold = tone * (0.08 * silk * centre + 0.2 * veins * silk * centre * (0.2 + 0.8 * clamp(uWrinkle / 12.0, 0.0, 1.0)) + 0.05 * lines + slope + seeds) * (1.0 - 0.35 * uCharge) * coldFade * grazing;
 
+        // The fireball seethes: bright cells that churn over the frozen ripple pattern.
+        float boil = fbm(vXz * 0.05 + uSeedOff + uDrift * vec2(9.0, 6.0) + 0.6 * warp);
+        float cells = pow(clamp(1.0 - abs(boil) * 2.0, 0.0, 1.0), 2.0);
         float mottle = 1.0 + uMottle * rippleField(vXz) * 1.8;
-        vec3 hot = uGlowColor * uGlow * 0.3 * max(mottle, 0.0);
+        vec3 hot = uGlowColor * uGlow * 0.3 * max(mottle, 0.0) * (0.7 + 0.75 * cells + 0.35 * boil);
 
         gl_FragColor = vec4((cold + hot) * edge * uOpacity, 1.0);
       }

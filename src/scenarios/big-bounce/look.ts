@@ -151,6 +151,12 @@ export function getLook(p: number): Look {
   const fire = smoothstep(3.35, 3.55, lt) * smoothstep(3.85, 3.7, lt)
   saturate(look.skyColor, (hot ? 1.9 : 1.6) + 0.5 * fire - 0.6 * whiten)
   look.skyLevel = level * (1 - 0.2 * fire)
+  // The bounce itself: the sky dims while everything is held at the limit,
+  // then the rebound lights it for an instant.
+  const held = p <= BOUNCE_END ? smoothstep(BOUNCE_START - 0.012, BOUNCE_START, p) : 0
+  const kick = p > BOUNCE_END ? Math.exp(-(p - BOUNCE_END) / 0.0035) : 0
+  look.skyLevel = look.skyLevel * (1 - 0.7 * held) + 1.6 * kick
+  for (let i = 0; i < 3; i++) look.skyColor[i] = lerp(look.skyColor[i], 1, 0.85 * kick)
   look.skyGrain = smoothstep(-9, -2, lr) * (s.phase === 'hot' ? 0 : 1)
   // Primordial ripples: quantum jitters stretched by inflation, later seen in
   // the new universe's background glow (amplitude exaggerated ~1e4 to be visible).

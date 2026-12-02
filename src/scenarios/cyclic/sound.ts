@@ -20,15 +20,17 @@ const level = (points: [number, number][]) => {
 }
 
 const B = VP.bang
+// Half a second before the sheets touch, everything stops. The strike lands in silence.
+const HUSH = B - 0.005
 // Levels in dB against the position within one cycle (0 today, 0.88 the next today).
 const chordLevel = level([[0, -17], [0.06, -17], [0.2, -24], [0.26, -32], [0.32, -75], [0.7, -60], [0.73, -30], [0.8, -20], [0.84, -18], [VP.cycleEnd, -17]])
 const chordCutoff = keyframes([[0, 2200], [0.07, 1800], [0.2, 650], [0.3, 250], [0.7, 300], [0.8, 1200], [VP.cycleEnd, 2200]])
 const shimmerLevel = level([[0, -30], [0.07, -32], [0.18, -45], [0.24, -80], [0.74, -80], [0.8, -34], [VP.cycleEnd, -30]])
 const exhaleLevel = level([[0.05, -75], [0.085, -24], [0.15, -27], [0.22, -30], [0.3, -46], [0.36, -80]])
 const exhaleCutoff = keyframes([[0.07, 1800], [0.22, 700], [0.32, 250]])
-const droneLevel = level([[0.19, -80], [0.24, -28], [VP.accelEnd, -25], [0.45, -22], [VP.kinetic, -17], [B - 0.001, -15], [B + 0.0005, -90]])
+const droneLevel = level([[0.19, -80], [0.24, -28], [VP.accelEnd, -25], [0.45, -22], [VP.kinetic, -17], [HUSH, -15], [HUSH + 0.0008, -90]])
 const droneCutoff = keyframes([[0, 300], [1, 2600]])
-const riserLevel = level([[0.5, -80], [0.53, -40], [0.555, -28], [B - 0.001, -22], [B + 0.0005, -90]])
+const riserLevel = level([[0.5, -80], [0.53, -40], [0.555, -28], [HUSH, -20], [HUSH + 0.0008, -90]])
 const riserFreq = keyframes([[0.5, 300], [B, 4500]])
 const swellLevel = level([[B - 0.001, -90], [B + 0.002, -30], [0.585, -17], [0.64, -16], [0.67, -14], [VP.recombination, -13], [0.75, -18], [0.8, -50], [0.82, -90]])
 // The new universe's brightness follows its temperature (log10 K).
@@ -158,11 +160,14 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       // proportional to its pitch (Δ Hz at 110 Hz).
       const cents = 1200 * Math.log2(1 + beatAt(gap) / 110)
       for (const osc of hiddenDrones) glide(ctx, osc.detune, cents, 0.15)
-      glide(ctx, drone.gain, droneLevel(vp), m.before ? t : 0.03)
+      const cut = vp < HUSH ? t : 0.03
+      glide(ctx, drone.gain, droneLevel(vp), cut)
       glide(ctx, droneFilter.frequency, droneCutoff(closeness), t)
-      glide(ctx, press.gain, droneLevel(vp) * db(-4) * closeness ** 1.5, m.before ? t : 0.03)
+      glide(ctx, press.gain, droneLevel(vp) * db(-4) * closeness ** 1.5, cut)
       pressure.tone(60 + 500 * closeness ** 2, t)
-      glide(ctx, riser.gain, riserLevel(vp), m.before ? t : 0.03)
+      glide(ctx, riser.gain, riserLevel(vp), cut)
+      // The hush takes the hall's echo with it, so the silence is complete.
+      glide(ctx, wet.gain, vp >= HUSH && vp < B ? 0 : m.base === 0 ? 0.5 : 0.8, vp >= HUSH && vp < B + 0.01 ? 0.03 : 1)
       rush.pitch(riserFreq(vp), t)
 
       glide(ctx, swell.gain, swellLevel(vp), m.before ? 0.03 : t)
@@ -173,7 +178,6 @@ export const sound: SoundtrackFactory = (ctx, out) => {
       glide(ctx, far.gain, db(-7 * m.base), 1)
       glide(ctx, distance.frequency, m.base === 0 ? 18000 : 2400 / m.base, 1)
       glide(ctx, dry.gain, m.base === 0 ? 1 : 0.6, 1)
-      glide(ctx, wet.gain, m.base === 0 ? 0.5 : 0.8, 1)
 
       // The collision, when the branes meet, only while watching forward.
       if (p >= prev && p - prev < 0.02 && crossed(prevVp, vp, B)) {

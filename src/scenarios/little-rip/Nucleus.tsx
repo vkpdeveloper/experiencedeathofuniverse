@@ -213,22 +213,37 @@ function createMaterial() {
         }
         vec3 a = aN0 * uFNuc + q0 * uFQ;
         vec3 b = aN1 * uFNuc + q1 * uFQ;
-        vec4 mv = modelViewMatrix * vec4(mix(a, b, aT), 1.0);
+        vec3 at = mix(a, b, aT);
+        int kind = int(aKind + 0.5);
+        float wave = 1.0;
+        if (kind == ${KIND_STRING}) {
+          // The colour field is not a rigid rod: it quivers like a plucked
+          // string pinned at its quarks, and energy runs along it.
+          vec3 along = b - a;
+          float len = length(along);
+          vec3 side = normalize(cross(along, vec3(0.37, 0.81, 0.45)) + 1e-6);
+          vec3 up = normalize(cross(along, side) + 1e-6);
+          float phase = aSnap * 37.0;
+          float pinned = sin(3.14159265 * aT);
+          float t = uSpin * 5.0;
+          at += len * 0.035 * pinned * (side * sin(aT * 9.0 + t + phase) + up * sin(aT * 14.0 - t * 1.3 + phase * 1.7));
+          wave = 0.55 + 0.75 * pow(0.5 + 0.5 * sin(aT * 11.0 - t * 2.0 + phase), 2.0);
+        }
+        vec4 mv = modelViewMatrix * vec4(at, 1.0);
         gl_Position = projectionMatrix * mv;
         float perUnit = projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
-        int kind = int(aKind + 0.5);
         // Minimum sizes are in CSS pixels, so 1x and 3x screens match.
         float minPx = 1.5 * uPixelRatio;
         if (kind == ${KIND_STRING}) {
           // Tension is constant, so the field glows evenly, flaring just before it snaps.
           float strain = clamp(length(b - a) / ${BREAK_LENGTH.toFixed(3)}, 0.0, 1.0);
-          float px = 0.075 * perUnit;
-          gl_PointSize = max(px, minPx);
-          vColor = vec3(1.0, 0.52, 0.2) * aShade * (0.32 + 0.5 * strain * strain * strain * strain) * min(1.0, px / minPx);
+          float px = 0.16 * perUnit;
+          gl_PointSize = max(px, 2.0 * minPx);
+          vColor = vec3(1.0, 0.5, 0.2) * aShade * wave * (0.3 + 0.6 * strain * strain * strain * strain) * min(1.0, px / (2.0 * minPx));
         } else if (kind == ${KIND_BEAD}) {
           // A freshly made quark flashes with the energy of the string that made it.
-          float flash = 1.0 + 4.0 * exp(-(uK - aMade) * 7.0);
-          gl_PointSize = max(0.13 * perUnit, 3.0 * uPixelRatio);
+          float flash = 1.0 + 7.0 * exp(-(uK - aMade) * 7.0);
+          gl_PointSize = max(0.2 * perUnit, 4.0 * uPixelRatio) * (1.0 + 1.5 * exp(-(uK - aMade) * 9.0));
           vColor = vec3(1.0, 0.86, 0.66) * 1.3 * flash;
         } else {
           float px = 0.05 * perUnit;
@@ -245,7 +260,8 @@ function createMaterial() {
         vec2 d = gl_PointCoord * 2.0 - 1.0;
         float r2 = dot(d, d);
         if (r2 > 1.0) discard;
-        gl_FragColor = vec4(vColor * exp(-r2 * 3.5) * uOpacity, 1.0);
+        // A tight bright core inside a soft halo, so strings read as glowing plasma.
+        gl_FragColor = vec4(vColor * (exp(-r2 * 16.0) + 0.22 * exp(-r2 * 3.0)) * uOpacity, 1.0);
       }
     `,
     transparent: true,

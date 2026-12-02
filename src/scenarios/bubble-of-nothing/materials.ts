@@ -545,6 +545,20 @@ export function createEdgeSurfaceMaterial(edge: EdgeUniforms) {
       uniform float uRim;
       uniform vec3 uRimColor;
       varying vec3 vWorld;
+      float rimHash(vec3 p) {
+        p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+        p += dot(p, p.yxz + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+      float rimNoise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(rimHash(i), rimHash(i + vec3(1, 0, 0)), f.x), mix(rimHash(i + vec3(0, 1, 0)), rimHash(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(rimHash(i + vec3(0, 0, 1)), rimHash(i + vec3(1, 0, 1)), f.x), mix(rimHash(i + vec3(0, 1, 1)), rimHash(i + vec3(1, 1, 1)), f.x), f.y),
+          f.z);
+      }
       void main() {
         #include <logdepthbuf_fragment>
         if (uBOn < 0.5 || edgeDist(cameraPosition) <= 0.0) discard;
@@ -565,10 +579,14 @@ export function createEdgeSurfaceMaterial(edge: EdgeUniforms) {
         }
         // Near its rim a convex mirror shows the whole sky behind it squeezed
         // into a thin ring. Points cannot be squeezed that small, so the ring
-        // is drawn as a smooth glow of average starlight (an exaggeration in
-        // brightness, true in shape). The rest of the disk shows only the
-        // reflected points, drawn by the other layers.
-        col += uRimColor * uRim * pow(1.0 - cosI, 3.0);
+        // is drawn as a glow of starlight smeared into arcs along the rim (an
+        // exaggeration in brightness, true in shape). The rest of the disk
+        // shows only the reflected points, drawn by the other layers.
+        vec3 around = normalize(m + d * cosI);
+        float arcs = rimNoise(around * 7.0 + d * cosI * 55.0) * 0.6 + rimNoise(around * 19.0 + 5.0 + d * cosI * 140.0) * 0.4;
+        float warmth = rimNoise(around * 3.0 + 9.0 + d * cosI * 20.0);
+        vec3 starlight = mix(uRimColor, vec3(1.0, 0.8, 0.58), 0.75 * warmth);
+        col += starlight * uRim * pow(1.0 - cosI, 3.0) * (0.25 + 2.6 * arcs * arcs);
         gl_FragColor = vec4(col * edgeReflectance(cosI) * uTint, 1.0);
       }
     `,

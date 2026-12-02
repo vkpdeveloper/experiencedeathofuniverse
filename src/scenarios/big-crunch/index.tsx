@@ -171,6 +171,7 @@ function Scene() {
     k.uRipple.value = rippleAt(p)
     k.uHue.value = 1 + 3 * whiteHot(p)
     k.uFocus.value = smoothstep(0.778, 0.84, p)
+    k.uSurge.value = smoothstep(0.86, CRUSH_START, p) ** 1.5
     k.uZoom.value = 0.25 * Math.log2(1 / s.a)
     k.uFilaments.value = smoothstep(0.84, 0.95, p)
     k.uIris.value = iris

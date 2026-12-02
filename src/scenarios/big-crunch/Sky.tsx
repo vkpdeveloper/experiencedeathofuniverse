@@ -23,6 +23,7 @@ export function createSkyMaterial() {
       uZoom: { value: 0 },
       uFilaments: { value: 0 },
       uFocus: { value: 0 },
+      uSurge: { value: 0 },
       uIris: { value: 2 },
       uTime: { value: 0 },
       uResolution: { value: new Vector2(1, 1) },
@@ -45,6 +46,7 @@ export function createSkyMaterial() {
       uniform float uZoom;
       uniform float uFilaments;
       uniform float uFocus;
+      uniform float uSurge;
       uniform float uIris;
       uniform float uTime;
       uniform vec2 uResolution;
@@ -101,9 +103,12 @@ export function createSkyMaterial() {
           vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
           float r = length(uv);
           vec2 radial = uv / max(r, 1e-4);
-          float streak = 0.5 + 0.5 * snoise(vec3(radial * 6.0, log(r + 0.03) * 1.2 + uTime * 0.5));
+          // uSurge: the rush inward speeds up, the rim of the view falls dark
+          // and the point ahead burns brighter, all the way to the crush.
+          float streak = 0.5 + 0.5 * snoise(vec3(radial * 6.0, log(r + 0.03) * 1.2 + uTime * 0.5 + uSurge * 16.0));
           float pull = mix(1.0, (0.45 + 1.1 * streak * streak) * (1.3 - 0.7 * smoothstep(0.1, 0.8, r)), uFocus);
-          col = col * pull + blackbody(uLogT + 0.3) * uBrightness * 1.4 * uFocus * exp(-r / 0.12);
+          pull *= mix(1.0, 0.12 + 1.5 * exp(-r / 0.4), uSurge);
+          col = col * pull + blackbody(uLogT + 0.3) * uBrightness * (1.4 + 3.0 * uSurge) * uFocus * exp(-r / (0.12 + 0.08 * uSurge));
         }
 
         // The final crush: the sky is drawn in toward one point ahead, the

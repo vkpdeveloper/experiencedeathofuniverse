@@ -168,7 +168,7 @@ export function createFluctuationMaterial() {
         float wave = sin(dot(position, uWave) - uTime * 2.6 + aSeed * 1.5);
         float wave2 = sin(dot(position, uWave.zxy) * 0.7 + uTime * 1.7);
         float spark = pow(max(sin(uTime * (1.5 + aSeed * 4.0) + aSeed * 97.0), 0.0), 40.0);
-        float think = uThink * formed * (pow(max(wave * wave2, 0.0), 4.0) * 2.2 + spark * 3.0);
+        float think = uThink * formed * (pow(max(wave * wave2, 0.0), 3.0) * 4.5 + spark * 6.0);
         // Matter still flying in reads as larger, softer sparks.
         float pointScale = 1.0 + u;
         vec4 mv = modelViewMatrix * vec4(pos, 1.0);
@@ -180,7 +180,8 @@ export function createFluctuationMaterial() {
           float c = dot(normalize(normalMatrix * aNormal), normalize(-mv.xyz));
           facing = mix(1.0, mix(0.15, 1.0, smoothstep(-0.35, 0.45, c)), a);
         }
-        vColor = (color * (0.6 + 0.4 * formed) + uSparkColor * think) * facing * fadeIn * fadeOut * uOpacity;
+        // While it thinks the whole form glows a little warmer, as if lit from inside.
+        vColor = (color * (0.6 + 0.4 * formed + 0.9 * uThink * formed) + uSparkColor * think) * facing * fadeIn * fadeOut * uOpacity;
       }
     `,
     fragmentShader: softPoint,

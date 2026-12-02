@@ -16,7 +16,7 @@ import { createRng, deriveSeed } from '../../engine/random'
 import { sessionSeed } from '../../engine/route'
 import { getProgress } from '../../engine/timeline'
 import { cutUniforms, CUT_GLSL } from './cut'
-import { RIM_GLSL } from './glsl'
+import { NOISE_GLSL, RIM_GLSL } from './glsl'
 
 // Eternal inflation, drawn as a picture rather than to scale: a space that
 // never stops inflating, in which bubble universes keep forming. Each bubble
@@ -96,9 +96,14 @@ function createShellMaterial() {
       varying vec3 vNormalView;
       varying vec3 vTint;
       varying float vRadius;
+      varying vec3 vLocal;
+      varying float vYoung;
       void main() {
         float k = bubbleScale(birth);
         float inflate = birth < 0.0 ? 1.0 : uInflate;
+        vLocal = position + center * 1e-5;
+        // A newborn bubble is still hot; it dims as its universe expands and cools.
+        vYoung = birth < 0.0 ? 0.0 : exp(-max(uP - birth, 0.0) / 0.035);
         vec3 world = center * inflate + position * radius * k * inflate;
         vec4 mv = modelViewMatrix * vec4(world, 1.0);
         vView = mv.xyz;
@@ -111,19 +116,28 @@ function createShellMaterial() {
     fragmentShader: /* glsl */ `
       ${CUT_GLSL}
       ${RIM_GLSL}
+      ${NOISE_GLSL}
       uniform float uOpacity;
       varying vec3 vView;
       varying vec3 vNormalView;
       varying vec3 vTint;
       varying float vRadius;
+      varying vec3 vLocal;
+      varying float vYoung;
       void main() {
         float side = cutSide(vView);
         if (side > 0.0) discard;
         float facing = abs(dot(normalize(vNormalView), normalize(-vView)));
-        float rim = pow(max(1.0 - facing, 0.0), 3.5);
+        float rim = pow(max(1.0 - facing, 0.0), 3.0);
         // Farther bubbles fade into the haze, which gives the foam depth.
         float depth = 1.0 - 0.75 * smoothstep(1.5e6, 7e6, length(vView));
-        vec3 col = vTint * (0.008 + 0.32 * rim) * depth;
+        // Each bubble holds a whole universe: a faint glow that is deepest
+        // through the middle, mottled by the web of matter inside it.
+        float web = fbm(vLocal * 5.0);
+        float threads = pow(clamp(1.0 - abs(web - 0.5) * 3.2, 0.0, 1.0), 2.0);
+        float body = facing * (0.02 + 0.07 * threads) * (0.6 + 0.8 * web);
+        vec3 col = vTint * (0.006 + 0.2 * rim * (0.55 + 0.9 * web) + body) * depth;
+        col += vec3(1.0, 0.9, 0.75) * vYoung * (0.25 * facing + 0.4 * rim) * depth;
         col += vec3(0.7, 0.72, 0.75) * edgeRim(side, vRadius * 0.025) * 0.6;
         gl_FragColor = vec4(col * uOpacity, 1.0);
       }

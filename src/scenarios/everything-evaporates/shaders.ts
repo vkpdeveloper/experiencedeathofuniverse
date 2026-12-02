@@ -244,6 +244,7 @@ export function createGlowMaterial() {
       uRing: { value: 0 },
       uRingRadius: { value: 1.2 },
       uRingWidth: { value: 0.1 },
+      uTime: { value: 0 },
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -271,7 +272,22 @@ export function createGlowMaterial() {
       uniform float uRing;
       uniform float uRingRadius;
       uniform float uRingWidth;
+      uniform float uTime;
       varying vec2 vR;
+      float hash3(vec3 p) {
+        p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+        p += dot(p, p.yxz + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+      float noise3(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y),
+          f.z);
+      }
       void main() {
         #include <logdepthbuf_fragment>
         float r = length(vR);
@@ -279,6 +295,11 @@ export function createGlowMaterial() {
         float g = uCore * exp(-out_ / uFalloff) + uHaze * exp(-out_ / (uFalloff * 6.0));
         float dr = (r - uRingRadius) / uRingWidth;
         g += uRing * exp(-dr * dr);
+        // The glow is uneven and streams outward, like a corona, so it never
+        // reads as a drawn circle.
+        vec2 dir = vR / max(r, 1e-4);
+        float streams = noise3(vec3(dir * 2.6, r * 1.4 - uTime * 0.12)) * 0.65 + noise3(vec3(dir * 6.5 + 4.0, r * 3.5 - uTime * 0.22)) * 0.35;
+        g *= 0.35 + 1.3 * streams;
         g *= 1.0 - smoothstep(uExtent * 0.7, uExtent, r);
         gl_FragColor = vec4(uColor * g, 1.0);
       }

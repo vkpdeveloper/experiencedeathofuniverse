@@ -326,7 +326,7 @@ export function lookAt(p: number): Look {
 
   const T = temperature(m)
   // A brief flash as the branes meet, then the glow follows the temperature.
-  const flash = before ? 0 : 0.5 * (1 - smoothstep(VP.bang, VP.bang + 0.014, vp))
+  const flash = before ? 0 : 4 * Math.exp(-(vp - VP.bang) / 0.006)
   const glow = before ? 1 : glowAt(log10(T)) * (1 + flash)
   const glowColor = blackbodyRgb(T)
   const mottle = before ? 0.5 : lerp(0.5, 0.65, smoothstep(0.64, VP.recombination, vp))

@@ -218,6 +218,20 @@ export function createWallMaterial(bubble: BubbleUniforms) {
       varying vec3 vNormal;
       varying vec3 vWorld;
       varying vec3 vObject;
+      float wallHash(vec3 p) {
+        p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+        p += dot(p, p.yxz + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+      float wallNoise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(wallHash(i), wallHash(i + vec3(1, 0, 0)), f.x), mix(wallHash(i + vec3(0, 1, 0)), wallHash(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(wallHash(i + vec3(0, 0, 1)), wallHash(i + vec3(1, 0, 1)), f.x), mix(wallHash(i + vec3(0, 1, 1)), wallHash(i + vec3(1, 1, 1)), f.x), f.y),
+          f.z);
+      }
       void main() {
         vec3 v = normalize(cameraPosition - vWorld);
         float mu = abs(dot(normalize(vNormal), v));
@@ -226,8 +240,13 @@ export function createWallMaterial(bubble: BubbleUniforms) {
         // field gradient about 10^-34 m thick and gives off no light ahead.
         float shell = min(1.0 / max(mu, 0.008), 125.0);
         float edge = pow(1.0 - mu, uEdgePower);
-        float bands = 0.7 + 0.3 * sin(vObject.x * 9.0 + uPhase) * sin(vObject.y * 7.0 - uPhase * 0.7) * sin(vObject.z * 11.0 + uPhase * 1.3);
-        vec3 col = uColor * (uShell * shell + uEdge * edge) * bands;
+        // The surface crawls: thin bright seams that slide over it and never
+        // repeat, so the wall reads as a moving skin rather than a drawn ring.
+        vec3 q = vObject * 8.0 + 0.9 * vec3(wallNoise(vObject * 3.0 + uPhase * 0.05), wallNoise(vObject * 3.0 + 7.0 - uPhase * 0.04), wallNoise(vObject * 3.0 + 13.0));
+        float n = wallNoise(q + vec3(0.0, uPhase * 0.06, 0.0)) * 0.6 + wallNoise(q * 2.3 - vec3(uPhase * 0.09, 0.0, 0.0)) * 0.4;
+        float seams = pow(clamp(1.0 - abs(n - 0.5) * 4.0, 0.0, 1.0), 3.0);
+        float skin = 0.6 + 0.6 * n + 0.5 * seams;
+        vec3 col = uColor * (uShell * shell * skin * 1.6 + uEdge * edge * (0.7 + 0.5 * n));
         gl_FragColor = vec4(col * uIntensity * (1.0 - uSeen), 1.0);
       }
     `,
