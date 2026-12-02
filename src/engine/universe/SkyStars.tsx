@@ -43,10 +43,21 @@ export function createSkyStarsMaterial() {
   })
 }
 
-export function SkyStars({ seed, count = 16000, material }: { seed: number; count?: number; material: ShaderMaterial }) {
+export function SkyStars({
+  seed,
+  count = 16000,
+  material,
+  pole: fixedPole,
+}: {
+  seed: number
+  count?: number
+  material: ShaderMaterial
+  /** The axis of the galactic plane. Random (from the seed) unless given. */
+  pole?: [number, number, number]
+}) {
   const geometry = useMemo(() => {
     const rng = createRng(deriveSeed(seed, 'sky-stars'))
-    const pole = rng.direction()
+    const pole = fixedPole ?? rng.direction()
     // Basis for the galactic plane.
     const ref = Math.abs(pole[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
     const u = normalize(cross(pole, ref))
@@ -78,7 +89,7 @@ export function SkyStars({ seed, count = 16000, material }: { seed: number; coun
     g.setAttribute('color', new BufferAttribute(colors, 3))
     g.setAttribute('size', new BufferAttribute(sizes, 1))
     return g
-  }, [seed, count])
+  }, [seed, count, fixedPole])
 
   useEffect(() => () => geometry.dispose(), [geometry])
   useFrame((state) => {

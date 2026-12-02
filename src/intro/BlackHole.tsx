@@ -23,7 +23,7 @@ import { CustomBlending, type Mesh, OneFactor, OneMinusSrcAlphaFactor, ShaderMat
  * (1 in the shadow, partly where the disk is), so the ordinary backdrop
  * shows through everywhere the bending is negligible.
  */
-const vertex = /* glsl */ `
+export const vertex = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_vertex>
   varying vec3 vWorld;
@@ -35,7 +35,7 @@ const vertex = /* glsl */ `
   }
 `
 
-const fragment = /* glsl */ `
+export const fragment = /* glsl */ `
   #include <logdepthbuf_pars_fragment>
   uniform vec3 uHole;
   uniform float uRs;
