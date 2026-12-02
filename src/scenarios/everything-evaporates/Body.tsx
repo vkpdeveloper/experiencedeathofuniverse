@@ -1,0 +1,236 @@
+import { useFrame } from '@react-three/fiber'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  type Group,
+  type Mesh,
+  PlaneGeometry,
+  type Points,
+  SphereGeometry,
+  Vector3,
+} from 'three'
+import { createRng, deriveSeed } from '../../engine/random'
+import { getProgress } from '../../engine/timeline'
+import { emberColor } from './physics'
+import { type BodyKind, createBodyMaterial, createBurstMaterial, createGlowMaterial, createShedMaterial } from './shaders'
+
+/** What a body looks like at one moment. Filled in by a pure function of progress. */
+export type BodyState = {
+  /** Display radius in scene units; 0 once the body is gone. */
+  radius: number
+  /** True temperature over the starting temperature (sets the ember colour). */
+  heat: number
+  /** Brightness of the curvature glow. */
+  glow: number
+  /** Fraction of the particle stream shown (0..1). */
+  shed: number
+  /** 0..1 while the final burst plays, otherwise outside that range. */
+  burst: number
+  /** Ordinary heat glow (linear RGB times brightness), for the young white dwarf. */
+  thermal: Color
+}
+
+type Props = {
+  kind: BodyKind
+  seed: number
+  position: [number, number, number]
+  /** Writes the state at progress p into `s`. Must be pure in p. */
+  frame: (p: number, s: BodyState) => void
+  keyDir?: [number, number, number]
+  keyLight?: number
+  /** Glow profile around the limb, in body radii. */
+  glowProfile?: { core: number; falloff: number; haze: number; ring?: number; ringRadius?: number; ringWidth?: number }
+  shed?: { count: number; inward?: number; spawn?: number; reach?: number; rate?: number; size?: number; brightness?: number }
+  burstStyle?: { count: number; reach: number; color: [number, number, number]; brightness: number; flash: number; size: number }
+  /** Faces the body's +z towards this point (the helmet visor). */
+  faceTowards?: [number, number, number]
+  /** Light from a glowing neighbour: direction and colour written each frame. */
+  backLight?: (p: number, dir: Vector3, color: Color) => void
+  /** Extra meshes that share the body's scale (unit-radius space). */
+  children?: ReactNode
+}
+
+const QUAD = new PlaneGeometry(1, 1)
+const UNIT_SPHERE = new SphereGeometry(1, 96, 64)
+
+function useShedGeometry(seed: number, count: number, inward: number) {
+  return useMemo(() => {
+    const rng = createRng(deriveSeed(seed, 'shed'))
+    const dirs = new Float32Array(count * 3)
+    const seeds = new Float32Array(count)
+    const inwards = new Float32Array(count)
+    for (let i = 0; i < count; i++) {
+      dirs.set(rng.direction(), i * 3)
+      seeds[i] = rng.next()
+      inwards[i] = rng.next() < inward ? 1 : 0
+    }
+    const g = new BufferGeometry()
+    // `position` is unused by the shader but three needs it for the draw count.
+    g.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3))
+    g.setAttribute('dir', new BufferAttribute(dirs, 3))
+    g.setAttribute('seed', new BufferAttribute(seeds, 1))
+    g.setAttribute('inward', new BufferAttribute(inwards, 1))
+    return g
+  }, [seed, count, inward])
+}
+
+function useBurstGeometry(seed: number, count: number) {
+  return useMemo(() => {
+    const rng = createRng(deriveSeed(seed, 'burst'))
+    const dirs = new Float32Array(count * 3)
+    const speeds = new Float32Array(count)
+    for (let i = 0; i < count; i++) {
+      dirs.set(rng.direction(), i * 3)
+      speeds[i] = 0.25 + 0.75 * rng.next() ** 0.6
+    }
+    const g = new BufferGeometry()
+    g.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3))
+    g.setAttribute('dir', new BufferAttribute(dirs, 3))
+    g.setAttribute('speed', new BufferAttribute(speeds, 1))
+    return g
+  }, [seed, count])
+}
+
+/**
+ * One evaporating object: its surface, the glow hugging it, a stream of
+ * created particles leaving it, and the burst at its end.
+ */
+export function Body({
+  kind,
+  seed,
+  position,
+  frame,
+  keyDir = [0.5, 0.6, 0.6],
+  keyLight = 0.3,
+  glowProfile = { core: 0.55, falloff: 0.25, haze: 0.1 },
+  shed = { count: 2500 },
+  burstStyle,
+  faceTowards,
+  backLight,
+  children,
+}: Props) {
+  const surface = useMemo(() => createBodyMaterial(kind, seed), [kind, seed])
+  const glow = useMemo(() => createGlowMaterial(), [])
+  const flash = useMemo(() => createGlowMaterial(), [])
+  const shedMat = useMemo(() => createShedMaterial(), [])
+  const burstMat = useMemo(() => createBurstMaterial(), [])
+  const shedGeo = useShedGeometry(seed, shed.count, shed.inward ?? 0)
+  const burstGeo = useBurstGeometry(seed, burstStyle?.count ?? 1)
+
+  const root = useRef<Group>(null)
+  const scaled = useRef<Group>(null)
+  const glowMesh = useRef<Mesh>(null)
+  const flashMesh = useRef<Mesh>(null)
+  const shedPoints = useRef<Points>(null)
+  const burstPoints = useRef<Points>(null)
+  const state = useMemo<BodyState>(() => ({ radius: 1, heat: 1, glow: 0, shed: 0, burst: -1, thermal: new Color(0, 0, 0) }), [])
+  const ember = useMemo(() => new Color(), [])
+
+  useEffect(() => {
+    surface.uniforms.uKeyDir.value.set(...keyDir).normalize()
+    surface.uniforms.uKey.value = keyLight
+  }, [surface, keyDir, keyLight])
+
+  useEffect(() => {
+    const u = glow.uniforms
+    u.uCore.value = glowProfile.core
+    u.uFalloff.value = glowProfile.falloff
+    u.uHaze.value = glowProfile.haze
+    u.uRing.value = glowProfile.ring ?? 0
+    u.uRingRadius.value = glowProfile.ringRadius ?? 1.2
+    u.uRingWidth.value = glowProfile.ringWidth ?? 0.1
+    u.uExtent.value = 5
+    const f = flash.uniforms
+    f.uCore.value = 0
+    f.uHaze.value = 0
+    f.uRing.value = 0
+    f.uExtent.value = 1
+    const s = shedMat.uniforms
+    s.uSpawn.value = shed.spawn ?? 1.02
+    s.uReach.value = shed.reach ?? 2.5
+    s.uRate.value = shed.rate ?? 0.07
+    s.uSize.value = shed.size ?? 0.025
+    if (burstStyle) {
+      burstMat.uniforms.uReach.value = burstStyle.reach
+      burstMat.uniforms.uSize.value = burstStyle.size
+      burstMat.uniforms.uColor.value.setRGB(...burstStyle.color)
+      burstMat.uniforms.uBrightness.value = burstStyle.brightness
+      flash.uniforms.uColor.value.setRGB(...burstStyle.color)
+    }
+  }, [glow, flash, shedMat, burstMat, glowProfile, shed, burstStyle])
+
+  useEffect(() => {
+    if (faceTowards && root.current) root.current.lookAt(...faceTowards)
+  }, [faceTowards])
+
+  useEffect(
+    () => () => {
+      for (const m of [surface, glow, flash, shedMat, burstMat]) m.dispose()
+      shedGeo.dispose()
+      burstGeo.dispose()
+    },
+    [surface, glow, flash, shedMat, burstMat, shedGeo, burstGeo],
+  )
+
+  useFrame((three) => {
+    const p = getProgress()
+    frame(p, state)
+    const alive = state.radius > 0
+    const viewport = three.size.height * three.viewport.dpr
+
+    if (scaled.current) {
+      scaled.current.visible = alive
+      scaled.current.scale.setScalar(Math.max(state.radius, 1e-6))
+    }
+    emberColor(state.heat, ember, state.glow)
+    surface.uniforms.uEmber.value.copy(ember)
+    surface.uniforms.uThermal.value.copy(state.thermal)
+    if (backLight) backLight(p, surface.uniforms.uBackDir.value, surface.uniforms.uBack.value)
+
+    // The glow is ember light plus, for a hot white dwarf, its own heat glow.
+    if (glowMesh.current) glowMesh.current.visible = alive
+    glow.uniforms.uRadius.value = state.radius
+    glow.uniforms.uColor.value.copy(ember).add(state.thermal)
+
+    if (shedPoints.current) shedPoints.current.visible = alive && state.shed > 0 && state.glow > 0
+    shedMat.uniforms.uTime.value = three.clock.elapsedTime
+    shedMat.uniforms.uRadius.value = state.radius
+    shedMat.uniforms.uDensity.value = state.shed
+    shedMat.uniforms.uColor.value.copy(ember).multiplyScalar(shed.brightness ?? 1.6)
+    shedMat.uniforms.uViewportHeight.value = viewport
+
+    const bursting = burstStyle !== undefined && state.burst >= 0 && state.burst <= 1
+    if (burstPoints.current) burstPoints.current.visible = bursting
+    if (flashMesh.current) flashMesh.current.visible = bursting
+    if (bursting) {
+      const age = state.burst
+      burstMat.uniforms.uAge.value = age
+      burstMat.uniforms.uViewportHeight.value = viewport
+      // A bright core that flares and fades, and a widening shock glow.
+      flash.uniforms.uRadius.value = 0.05 + burstStyle.reach * 0.04 * age
+      flash.uniforms.uExtent.value = 4
+      flash.uniforms.uCore.value = burstStyle.flash * Math.exp(-age * 10)
+      flash.uniforms.uFalloff.value = 0.6
+      flash.uniforms.uHaze.value = burstStyle.flash * 0.03 * (1 - age) ** 2
+    }
+  })
+
+  return (
+    <group ref={root} position={position}>
+      <group ref={scaled}>
+        <mesh geometry={UNIT_SPHERE} material={surface} />
+        {children}
+      </group>
+      <mesh ref={glowMesh} geometry={QUAD} material={glow} frustumCulled={false} />
+      <points ref={shedPoints} geometry={shedGeo} material={shedMat} frustumCulled={false} />
+      {burstStyle && (
+        <>
+          <points ref={burstPoints} geometry={burstGeo} material={burstMat} frustumCulled={false} visible={false} />
+          <mesh ref={flashMesh} geometry={QUAD} material={flash} frustumCulled={false} visible={false} />
+        </>
+      )}
+    </group>
+  )
+}

@@ -1,0 +1,131 @@
+import { AdditiveBlending, BufferAttribute, BufferGeometry, ShaderMaterial, SphereGeometry, type Texture } from 'three'
+import { blackbodyRgb } from '../../engine/physics/blackbody'
+import { createRng, deriveSeed } from '../../engine/random'
+import { sampleStellarTemperature } from '../../engine/universe/makeGalaxy'
+import { blackbodyGlsl } from './light'
+import { simplexGlsl } from './noise'
+
+/**
+ * One ordinary star, seen from a few of its own radii (units: stellar radii).
+ * Its disc is drawn at its surface temperature on the same exposure as the
+ * sky, so when the sky passes the star's temperature the star vanishes into
+ * it, and when the sky gets hotter still the star shows as a dark disc.
+ */
+export function createStar(lut: Texture) {
+  const geometry = new SphereGeometry(1, 96, 64)
+  const material = new ShaderMaterial({
+    uniforms: {
+      uLut: { value: lut },
+      uLogT: { value: 3.76 },
+      uBrightness: { value: 0.4 },
+      uSlope: { value: 4 },
+      uOpacity: { value: 1 },
+      uTime: { value: 0 },
+      uBoil: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormal;
+      varying vec3 vSurface;
+      varying vec3 vView;
+      void main() {
+        vSurface = position;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vView = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uLut;
+      uniform float uLogT;
+      uniform float uBrightness;
+      uniform float uSlope;
+      uniform float uOpacity;
+      uniform float uTime;
+      uniform float uBoil;
+      varying vec3 vNormal;
+      varying vec3 vSurface;
+      varying vec3 vView;
+      ${simplexGlsl}
+      ${blackbodyGlsl}
+      void main() {
+        float mu = clamp(dot(normalize(vNormal), normalize(vView)), 0.0, 1.0);
+        // Solar limb darkening (linear law, u = 0.6): the edge shows cooler, higher layers.
+        float limb = 1.0 - 0.6 * (1.0 - mu);
+        // Granulation: convection cells a few percent hotter or cooler. When
+        // the star boils, the cells grow large and violent.
+        vec3 p = normalize(vSurface);
+        float cells = snoise(p * mix(26.0, 9.0, uBoil) + vec3(0.0, 0.0, uTime * 0.04));
+        cells += 0.5 * snoise(p * mix(60.0, 20.0, uBoil) - vec3(uTime * 0.05));
+        float ripple = cells * mix(0.035, 0.12, uBoil);
+        float temp = pow(limb, 0.25) * (1.0 + ripple);
+        vec3 col = blackbody(uLogT + 0.4342945 * log(temp)) * uBrightness * limb * pow(1.0 + ripple, uSlope);
+        gl_FragColor = vec4(col * uOpacity, uOpacity);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+  })
+  return { geometry, material }
+}
+
+/**
+ * The sea of stars that galaxies dissolve into, at infinity (directions only).
+ * Uniform over the sky because by then there are no galaxies left to make a
+ * band. `rank` lets more stars appear as space packs them closer.
+ */
+export function createStarSea(seed: number, count = 24_000) {
+  const rng = createRng(deriveSeed(seed, 'star-sea'))
+  const positions = new Float32Array(count * 3)
+  const colors = new Float32Array(count * 3)
+  const sizes = new Float32Array(count)
+  const ranks = new Float32Array(count)
+  for (let i = 0; i < count; i++) {
+    const [x, y, z] = rng.direction()
+    positions.set([x * 100, y * 100, z * 100], i * 3)
+    const [r, g, b] = blackbodyRgb(sampleStellarTemperature(rng.next))
+    const flux = 0.08 + 2.4 * rng.next() ** 10
+    colors.set([r * flux, g * flux, b * flux], i * 3)
+    sizes[i] = 1.4 + Math.min(flux, 1.5) * 2.4
+    ranks[i] = rng.next()
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  geometry.setAttribute('color', new BufferAttribute(colors, 3))
+  geometry.setAttribute('size', new BufferAttribute(sizes, 1))
+  geometry.setAttribute('rank', new BufferAttribute(ranks, 1))
+
+  const material = new ShaderMaterial({
+    uniforms: { uOpacity: { value: 0 }, uReveal: { value: 0 }, uBoost: { value: 1 }, uPixelRatio: { value: 1 } },
+    vertexShader: /* glsl */ `
+      attribute vec3 color;
+      attribute float size;
+      attribute float rank;
+      uniform float uPixelRatio;
+      uniform float uReveal;
+      uniform float uBoost;
+      varying vec3 vColor;
+      void main() {
+        gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * position, 1.0);
+        float shown = 1.0 - smoothstep(uReveal - 0.05, uReveal, rank);
+        gl_PointSize = size * uPixelRatio * shown;
+        vColor = color * uBoost * shown;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      varying vec3 vColor;
+      void main() {
+        vec2 d = gl_PointCoord * 2.0 - 1.0;
+        float r2 = dot(d, d);
+        if (r2 > 1.0) discard;
+        gl_FragColor = vec4(vColor * exp(-r2 * 5.0) * uOpacity, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  })
+  return { geometry, material }
+}

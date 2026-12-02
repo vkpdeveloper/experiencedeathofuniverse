@@ -1,0 +1,250 @@
+import { clamp, keyframes, smoothstep } from '../../engine/mapping'
+import { c, megaparsec, secondsPerYear } from '../../engine/physics/constants'
+import { integrateExpansion, lambdaCdm } from '../../engine/physics/cosmology'
+import { createRng, deriveSeed } from '../../engine/random'
+import { sessionSeed } from '../../engine/route'
+import { makeCosmicWeb } from '../../engine/universe/cosmicWeb'
+
+// Physical model of one vacuum-decay event, as a pure function of timeline
+// progress. Source for every number: docs/universe-deaths/08-false-vacuum-decay.md.
+
+/**
+ * Critical bubble radius, R ~ 1/mu* with mu* = 3.11e17 GeV (Andreassen, Frost &
+ * Schwartz 2018), about 6e-34 m or 40 Planck lengths (dossier, Deep physics 10).
+ */
+export const CRITICAL_RADIUS_M = 6e-34
+/** Maximum possible warning: light from nucleation leads the wall by at most R/c. */
+export const MAX_WARNING_S = CRITICAL_RADIUS_M / c
+/** (Gamma/V)^(-1/4), published abstract of Andreassen, Frost & Schwartz (2018). */
+export const LIFETIME_LOG10_YEARS = 139
+/** Proper distance to today's cosmic event horizon, Planck 2018 LambdaCDM (dossier, Deep physics 11). */
+export const EVENT_HORIZON_GLY = 16.7
+
+const SECONDS_PER_GYR = secondsPerYear * 1e9
+/** Distance light covers in one Gyr, in Mpc (about 306.6). */
+const LIGHT_MPC_PER_GYR = (c * SECONDS_PER_GYR) / megaparsec
+const MPC_PER_S = c / megaparsec
+
+// Real LambdaCDM expansion (Planck 2018) while the wall travels. The wall moves
+// on a light ray, so its comoving radius is chi(t) = integral of c dt / a.
+const history = integrateExpansion(lambdaCdm(), { untilGyr: 3, steps: 3000 })
+const chiTable = (() => {
+  const s = history.samples
+  const chi = new Float64Array(s.length)
+  for (let i = 1; i < s.length; i++) {
+    const dt = s[i].tGyr - s[i - 1].tGyr
+    chi[i] = chi[i - 1] + LIGHT_MPC_PER_GYR * dt * 0.5 * (1 / s[i].a + 1 / s[i - 1].a)
+  }
+  return chi
+})()
+const tableStep = history.samples[1].tGyr
+
+/** Comoving distance (Mpc) light travels from now until tGyr. */
+function chiAt(tGyr: number) {
+  const x = clamp(tGyr / tableStep, 0, chiTable.length - 1.001)
+  const i = Math.floor(x)
+  return chiTable[i] + (chiTable[i + 1] - chiTable[i]) * (x - i)
+}
+
+/** Inverse of chiAt (chi is monotonic). */
+function timeAtChi(chi: number) {
+  let lo = 0
+  let hi = chiTable.length - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (chiTable[mid] < chi) lo = mid
+    else hi = mid
+  }
+  const f = (chi - chiTable[lo]) / (chiTable[hi] - chiTable[lo])
+  return (lo + f) * tableStep
+}
+
+export const scaleFactorAt = (tGyr: number) => history.aAt(tGyr)
+
+type Vec3 = [number, number, number]
+const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2])
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k]
+
+// --- Where it happens -------------------------------------------------------
+// Scene units are Mpc, comoving, with the Sun at the origin. The seed picks the
+// galaxy cluster where, by pure chance, the Higgs field tunnels.
+
+export const web = makeCosmicWeb(sessionSeed)
+export const outerWeb = makeCosmicWeb(deriveSeed(sessionSeed, 'vacuum-outer'), { count: 26000, radius: 650 })
+
+/** Disk scale lengths in Mpc (Milky Way: about 3 kpc). */
+export const HOME_SCALE = 0.003
+export const VICTIM_SCALE = 0.0026
+/** The Sun sits 8.2 kpc from the Galactic centre, in the disk plane (+x). */
+export const SUN_RADIUS = 0.0082
+
+function makeLayout(seed: number) {
+  const rng = createRng(deriveSeed(seed, 'vacuum-decay'))
+  const target = rng.range(140, 210)
+  const candidates = web.clusters.filter((p) => {
+    const d = len(p)
+    return d > 120 && d < 230
+  })
+  let cluster: Vec3
+  if (candidates.length) {
+    cluster = candidates.reduce((best, p) => (Math.abs(len(p) - target) < Math.abs(len(best) - target) ? p : best))
+  } else {
+    cluster = scale(rng.direction(), target)
+  }
+  const victimCenter = add(cluster, scale(rng.direction(), rng.range(0.6, 1.6)))
+  const victimTilt: Vec3 = [rng.range(-1.2, 1.2), rng.range(0, Math.PI * 2), rng.range(-0.6, 0.6)]
+  // Nucleation point inside the victim galaxy's disk (local frame, before tilt).
+  const angle = rng.range(0, Math.PI * 2)
+  const r = VICTIM_SCALE * rng.range(0.8, 1.8)
+  const nucleationLocal: Vec3 = [Math.cos(angle) * r, 0, Math.sin(angle) * r]
+  return { victimCenter, victimTilt, nucleationLocal }
+}
+
+export const layout = makeLayout(sessionSeed)
+
+/** Rotates a local vector by the Euler XYZ angles three.js uses for `rotation`. */
+function rotateXYZ([x, y, z]: Vec3, [ax, ay, az]: Vec3): Vec3 {
+  // three.js Euler 'XYZ' applies Z, then Y, then X to the vector.
+  let p: Vec3 = [x * Math.cos(az) - y * Math.sin(az), x * Math.sin(az) + y * Math.cos(az), z]
+  p = [p[0] * Math.cos(ay) + p[2] * Math.sin(ay), p[1], -p[0] * Math.sin(ay) + p[2] * Math.cos(ay)]
+  return [p[0], p[1] * Math.cos(ax) - p[2] * Math.sin(ax), p[1] * Math.sin(ax) + p[2] * Math.cos(ax)]
+}
+
+/** Comoving position of the nucleation event (Mpc, Sun at origin). */
+export const nucleation = add(layout.victimCenter, rotateXYZ(layout.nucleationLocal, layout.victimTilt))
+export const nucleationDistanceMpc = len(nucleation)
+/** Unit vector from us toward where the wall comes from. */
+export const wallDirection = scale(nucleation, 1 / nucleationDistanceMpc)
+/** Cosmic time (Gyr after "today") when the wall reaches the Sun. */
+export const arrivalGyr = timeAtChi(nucleationDistanceMpc)
+const arrivalSeconds = arrivalGyr * SECONDS_PER_GYR
+const arrivalA = history.aAt(arrivalGyr)
+
+// --- The film's clock --------------------------------------------------------
+
+/** Progress marks for the story beats. */
+export const P = {
+  nucleate: 0.09,
+  sweepStart: 0.27,
+  sweepEnd: 0.47,
+  seenStart: 0.575,
+  seenEnd: 0.615,
+  earth: 0.665,
+  arrive: 0.9,
+  far: 0.95,
+}
+
+/** Time since nucleation, log10(seconds): sub-Planckian start, then a galaxy-crossing. */
+const logSinceNucleation = keyframes([
+  [P.nucleate, Math.log10(1e-42)],
+  [0.13, 0], // 1 s
+  [0.15, Math.log10(secondsPerYear)], // 1 year
+  [0.18, Math.log10(1000 * secondsPerYear)],
+  [0.235, Math.log10(2.2e5 * secondsPerYear)], // the wall has crossed its home galaxy
+  [P.sweepStart, Math.log10(1e7 * secondsPerYear)],
+])
+
+/** Time left before the wall reaches us, log10(seconds). */
+const logUntilArrival = keyframes([
+  [P.sweepEnd, Math.log10(3e7 * secondsPerYear)],
+  [P.seenStart, Math.log10(1e6 * secondsPerYear)],
+  [P.earth, Math.log10(1000 * secondsPerYear)],
+  [0.73, Math.log10(secondsPerYear)],
+  [0.775, Math.log10(86400)],
+  [0.8, 0], // 1 second
+  [0.83, Math.log10(0.0425)], // Earth's diameter in light-time
+  [0.86, Math.log10(7e-9)], // a 2 m person in light-time
+  [0.895, Math.log10(MAX_WARNING_S)],
+  [P.arrive, -44],
+])
+
+/** After the wall has passed us, log10(seconds). */
+const logSinceArrival = keyframes([
+  [P.arrive, -9],
+  [P.far, Math.log10(1e6 * secondsPerYear)],
+])
+
+export type VacuumState = {
+  phase: 'before' | 'growing' | 'after'
+  /** Seconds since nucleation (approximate once the wall is near us). */
+  sinceNucleation: number
+  /** Seconds until the wall reaches the Sun. */
+  untilArrival: number
+  /** Seconds since the wall passed us. */
+  sinceArrival: number
+  /** Wall radius, comoving Mpc. */
+  radius: number
+  /** Proper distance from us to the wall in metres (negative once passed). */
+  wallDistance: number
+  /** Scale factor (1 today). */
+  a: number
+  /** Wall Lorentz factor, gamma = r / R_c for the hyperbolic wall trajectory (Coleman 1977). */
+  gamma: number
+  /** 0 = god's-eye view of where the wall truly is, 1 = what Earth can see. */
+  seen: number
+}
+
+export function vacuumState(p: number): VacuumState {
+  const seen = p >= P.arrive ? 0 : smoothstep(P.seenStart, P.seenEnd, p)
+  if (p < P.nucleate) {
+    return { phase: 'before', sinceNucleation: 0, untilArrival: Infinity, sinceArrival: 0, radius: 0, wallDistance: Infinity, a: 1, gamma: 1, seen }
+  }
+  if (p < P.arrive) {
+    let since: number
+    let until: number
+    let radius: number
+    if (p < P.sweepStart) {
+      since = 10 ** logSinceNucleation(p)
+      until = arrivalSeconds - since
+      // Wall worldline |x|^2 - t^2 = R_c^2 (c = 1), Coleman 1977.
+      radius = Math.hypot(CRITICAL_RADIUS_M, c * since) / megaparsec
+    } else if (p < P.sweepEnd) {
+      const t0 = (1e7 * secondsPerYear) / SECONDS_PER_GYR
+      const t1 = arrivalGyr - (3e7 * secondsPerYear) / SECONDS_PER_GYR
+      const tGyr = t0 + ((p - P.sweepStart) / (P.sweepEnd - P.sweepStart)) * (t1 - t0)
+      since = tGyr * SECONDS_PER_GYR
+      until = arrivalSeconds - since
+      radius = chiAt(tGyr)
+    } else {
+      until = 10 ** logUntilArrival(p)
+      since = arrivalSeconds - until
+      radius = nucleationDistanceMpc - (MPC_PER_S * until) / arrivalA
+    }
+    const tGyr = since / SECONDS_PER_GYR
+    const a = history.aAt(tGyr)
+    const wallDistance = until < 1e6 * secondsPerYear
+      ? c * until
+      : a * (nucleationDistanceMpc - radius) * megaparsec
+    return {
+      phase: 'growing',
+      sinceNucleation: since,
+      untilArrival: until,
+      sinceArrival: 0,
+      radius,
+      wallDistance,
+      a,
+      gamma: Math.hypot(CRITICAL_RADIUS_M, c * since) / CRITICAL_RADIUS_M,
+      seen,
+    }
+  }
+  // After arrival: log clock through the black, then 300 Myr of the far view.
+  const after =
+    p < P.far
+      ? 10 ** logSinceArrival(p)
+      : (1e6 + ((p - P.far) / (1 - P.far)) * 3e8) * secondsPerYear
+  const tGyr = arrivalGyr + after / SECONDS_PER_GYR
+  const a = history.aAt(tGyr)
+  const radius = chiAt(tGyr)
+  return {
+    phase: 'after',
+    sinceNucleation: arrivalSeconds + after,
+    untilArrival: 0,
+    sinceArrival: after,
+    radius,
+    wallDistance: -c * after,
+    a,
+    gamma: (radius * megaparsec) / CRITICAL_RADIUS_M,
+    seen,
+  }
+}

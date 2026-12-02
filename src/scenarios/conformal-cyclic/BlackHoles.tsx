@@ -1,0 +1,160 @@
+import { useFrame } from '@react-three/fiber'
+import { useEffect, useMemo } from 'react'
+import {
+  AdditiveBlending,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+  PlaneGeometry,
+  ShaderMaterial,
+} from 'three'
+import { BB_GLSL, createBlackbodyTexture } from './blackbodyLut'
+import { blackHoles, BhKind } from './catalog'
+import { frame } from './director'
+
+// Every black hole in this patch, drawn at its comoving position (the growth of
+// space divided out, as in Penrose's diagrams). Real horizons would be far
+// below a pixel, so each is shown as a small ring of light. As a hole shrinks
+// its Hawking temperature rises (T ~ 1/M), so the ring warms from red to blue
+// in its last few decades of time, then ends in a burst. What is left is a
+// Hawking point: in CCC all of its energy lands on one point of the crossover.
+
+export const FOLD_RADIUS = 400
+
+function buildGeometry() {
+  const n = blackHoles.length
+  const offsets = new Float32Array(n * 3)
+  const sizes = new Float32Array(n)
+  const taus = new Float32Array(n)
+  const kinds = new Float32Array(n)
+  blackHoles.forEach((b, i) => {
+    offsets.set(b.position, i * 3)
+    taus[i] = b.logTau
+    kinds[i] = b.kind
+    sizes[i] =
+      b.kind === BhKind.Cluster ? 6 : b.kind === BhKind.Stellar ? 0.9 : 1.1 + 1.6 * Math.max(0, (b.logMass - 6) / 3.5)
+  })
+  const g = new InstancedBufferGeometry()
+  const quad = new PlaneGeometry(1, 1)
+  g.index = quad.index
+  g.setAttribute('position', quad.getAttribute('position'))
+  g.setAttribute('uv', quad.getAttribute('uv'))
+  g.setAttribute('offset', new InstancedBufferAttribute(offsets, 3))
+  g.setAttribute('bhSize', new InstancedBufferAttribute(sizes, 1))
+  g.setAttribute('tau', new InstancedBufferAttribute(taus, 1))
+  g.setAttribute('kind', new InstancedBufferAttribute(kinds, 1))
+  g.instanceCount = n
+  quad.dispose()
+  return g
+}
+
+function createMaterial() {
+  return new ShaderMaterial({
+    uniforms: {
+      uBlackbody: { value: createBlackbodyTexture() },
+      uLogT: { value: 10 },
+      uReveal: { value: 0 },
+      uHomeReveal: { value: 0 },
+      uFold: { value: 0 },
+      uHandover: { value: 1 },
+      uHideHome: { value: 0 },
+      uFoldRadius: { value: FOLD_RADIUS },
+      uViewportHeight: { value: 1000 },
+    },
+    vertexShader: /* glsl */ `
+      ${BB_GLSL}
+      attribute vec3 offset;
+      attribute float bhSize;
+      attribute float tau;
+      attribute float kind;
+      uniform float uLogT;
+      uniform float uReveal;
+      uniform float uHomeReveal;
+      uniform float uFold;
+      uniform float uHandover;
+      uniform float uHideHome;
+      uniform float uFoldRadius;
+      uniform float uViewportHeight;
+      varying vec2 vUv;
+      varying vec3 vRing;
+      varying vec3 vFlash;
+      varying vec3 vEmber;
+      void main() {
+        bool home = kind > 2.5;
+        bool stellar = kind > 1.5 && kind < 2.5;
+        float reveal = home ? max(uHomeReveal, uReveal) : uReveal;
+        float x = uLogT - tau;
+        float alive = 1.0 - step(0.0, x);
+        float heat = smoothstep(-2.5, 0.0, x) * alive;
+        float flash = x >= 0.0 ? exp(-x / (stellar ? 0.15 : 0.5)) : 0.0;
+        float after = x >= 0.0 ? smoothstep(0.0, 0.8, x) : 0.0;
+
+        vRing = stellar ? vec3(0.0) : blackbody(mix(3.0, 4.6, heat)) * (0.55 + 2.2 * heat * heat) * alive * reveal;
+        vFlash = blackbody(4.8) * (stellar ? 1.6 : 4.0) * flash * reveal;
+        vEmber = stellar ? vec3(0.0) : blackbody(3.6) * 1.1 * after * uHandover * (home ? 1.0 - uHideHome : 1.0) * reveal;
+
+        float worldSize = home ? mix(0.0024, 2.2, uReveal) : bhSize;
+        worldSize *= 1.0 + 5.0 * flash;
+        vec3 dir = dot(offset, offset) > 1e-8 ? normalize(offset) : vec3(0.0);
+        vec3 center = mix(offset, dir * uFoldRadius, uFold);
+
+        vec4 mv = modelViewMatrix * vec4(center, 1.0);
+        float px = worldSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-6);
+        float minPx = 3.0;
+        float flux = clamp(px / minPx, 0.0, 1.0);
+        float scale = max(px, minPx) / max(px, 1e-6);
+        vRing *= flux;
+        vEmber *= sqrt(flux);
+        vFlash *= sqrt(flux);
+        mv.xy += position.xy * worldSize * scale;
+        gl_Position = projectionMatrix * mv;
+        if (mv.z > 0.0 || reveal < 0.001) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vUv = uv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vRing;
+      varying vec3 vFlash;
+      varying vec3 vEmber;
+      void main() {
+        vec2 d = vUv * 2.0 - 1.0;
+        float r = length(d);
+        if (r > 1.0) discard;
+        float ring = exp(-pow((r - 0.36) / 0.07, 2.0)) + 0.18 * exp(-pow((r - 0.4) / 0.3, 2.0));
+        float flash = exp(-r * r * 6.0);
+        float ember = exp(-r * r * 26.0) + 0.15 * exp(-r * r * 5.0);
+        gl_FragColor = vec4(vRing * ring + vFlash * flash + vEmber * ember, 1.0);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    blending: AdditiveBlending,
+  })
+}
+
+export function BlackHoles() {
+  const geometry = useMemo(() => buildGeometry(), [])
+  const material = useMemo(() => createMaterial(), [])
+  useEffect(
+    () => () => {
+      geometry.dispose()
+      material.uniforms.uBlackbody.value.dispose()
+      material.dispose()
+    },
+    [geometry, material],
+  )
+
+  useFrame((state) => {
+    const u = material.uniforms
+    u.uLogT.value = frame.logAge
+    u.uReveal.value = frame.reveal
+    u.uHomeReveal.value = frame.homeReveal
+    u.uFold.value = frame.fold
+    u.uHandover.value = frame.handover
+    u.uHideHome.value = frame.hideHome
+    u.uViewportHeight.value = state.size.height * state.viewport.dpr
+  })
+
+  return <mesh geometry={geometry} material={material} frustumCulled={false} />
+}
