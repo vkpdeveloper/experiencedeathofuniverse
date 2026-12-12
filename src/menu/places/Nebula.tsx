@@ -1,7 +1,7 @@
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { AdditiveBlending, type Mesh, PlaneGeometry, ShaderMaterial } from 'three'
-import { noiseTexture } from '../noise'
+import { noiseTexture } from '../../engine/universe/noise'
 
 /**
  * A planetary nebula: the outer layers of a dying star, thrown off as a

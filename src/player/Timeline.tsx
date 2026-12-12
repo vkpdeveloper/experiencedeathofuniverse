@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent, type WheelEvent } from 'react'
+import { type WheelEvent } from 'react'
 import type { Chapter } from '../engine/types'
 import { SPEEDS, useTimeline } from '../engine/timeline'
 
@@ -45,13 +45,6 @@ export function Timeline({ chapters }: { chapters: Chapter[] }) {
   const playing = useTimeline((s) => s.playing)
   const speed = useTimeline((s) => s.speed)
   const { toggle, setProgress, pause, setSpeed } = useTimeline.getState()
-  const track = useRef<HTMLDivElement>(null)
-
-  const seekFromPointer = (e: PointerEvent) => {
-    const rect = track.current!.getBoundingClientRect()
-    setProgress((e.clientX - rect.left) / rect.width)
-  }
-
   const onWheel = (e: WheelEvent) => {
     // Scrolling the timeline scrubs through time like a film reel.
     pause()
@@ -69,48 +62,49 @@ export function Timeline({ chapters }: { chapters: Chapter[] }) {
       <button className={button} onClick={toggle} aria-label={playing ? 'Pause' : 'Play'}>
         {playing ? <PauseIcon /> : <PlayIcon />}
       </button>
-      <button className={button} onClick={() => { pause(); setProgress(1) }} aria-label="Go to end">
+      <button
+        className={button}
+        onClick={() => {
+          pause()
+          setProgress(1)
+        }}
+        aria-label="Go to end"
+      >
         <EndIcon />
       </button>
 
-      <div
-        ref={track}
-        className="group relative mx-2 h-10 flex-1 cursor-pointer touch-none"
-        role="slider"
-        aria-label="Timeline"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(progress * 100)}
-        onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId)
-          pause()
-          seekFromPointer(e)
-        }}
-        onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) seekFromPointer(e)
-        }}
-      >
-        <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full bg-white/15">
-          <div className="h-full rounded-full bg-white/80" style={{ width: `${progress * 100}%` }} />
+      <div className="scrub">
+        <div className="rail">
+          <div style={{ width: `${progress * 100}%` }} />
         </div>
+        <input
+          type="range"
+          aria-label="Timeline"
+          min={0}
+          max={1}
+          step={0.0001}
+          value={progress}
+          aria-valuetext={`${Math.round(progress * 100)}%`}
+          onPointerDown={pause}
+          onChange={(e) => {
+            pause()
+            setProgress(e.target.valueAsNumber)
+          }}
+        />
         {chapters.slice(1).map((c) => (
           <button
             key={c.at}
-            className="absolute top-1/2 h-3 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/40 transition hover:h-4 hover:bg-white"
+            className="cue"
             style={{ left: `${c.at * 100}%` }}
             title={c.title}
             aria-label={`Jump to ${c.title}`}
-            onPointerDown={(e) => {
-              e.stopPropagation()
+            onClick={() => {
               pause()
               setProgress(c.at)
             }}
           />
         ))}
-        <div
-          className="pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.6)] transition-transform group-hover:scale-125"
-          style={{ left: `${progress * 100}%` }}
-        />
+        <span style={{ left: `${progress * 100}%` }} />
       </div>
 
       <button

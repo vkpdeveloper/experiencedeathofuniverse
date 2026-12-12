@@ -23,6 +23,21 @@ export type SpiralOptions = {
   starSize?: number
 }
 
+/** Corrugations and branches in a spiral density wave, in disk scale lengths.
+ * Adjacent groups share a displacement, leaving gaps between stellar nurseries. */
+export function spiralStructure(r: number, phase: number) {
+  const bend = 0.18 * Math.sin(r * 2.7 + phase) + 0.095 * Math.sin(6.4 * r - 2 * phase)
+  const spur = 0.08 * Math.sin(14 * r + phase) + 0.03 * Math.sin(38 * r - phase)
+  return bend + spur
+}
+
+/** Patchy extinction in the plane of the disk. */
+export function transmission(x: number, z: number) {
+  const lane =
+    0.5 * Math.sin(5 * x + Math.sin(7 * z)) + 0.28 * Math.sin(17 * z - 11 * x) + 0.22 * Math.sin(47 * x + 33 * z)
+  return Math.min(1, 0.68 + 0.57 * lane)
+}
+
 /**
  * A spiral galaxy as a cloud of stars: exponential disk with logarithmic
  * spiral arms, a red bulge, blue young stars in the arms and pink HII knots.
@@ -71,11 +86,12 @@ export function makeSpiralGalaxy({
       const hii = young && rng.next() < 0.04
       // Logarithmic spiral: phase advances as ln(r) / tan(pitch).
       const arm = rng.int(0, arms)
-      const spread = young ? 0.18 : 0.55
+      const spread = young ? 0.29 : 0.83
       const theta =
         armPhase +
         (arm * 2 * Math.PI) / arms +
         Math.log(Math.max(r, 0.05 * scaleLength) / scaleLength) / tanPitch +
+        spiralStructure(r / scaleLength, armPhase + arm * 2.7) +
         rng.normal() * spread
       x = Math.cos(theta) * r
       z = Math.sin(theta) * r
@@ -94,12 +110,11 @@ export function makeSpiralGalaxy({
         brightness = rng.range(0.35, 0.9)
       }
       // Fade the outer disk.
-      brightness *= Math.exp(-r / (6 * scaleLength))
+      brightness *= Math.exp(-r / (6 * scaleLength)) * transmission(x / scaleLength, z / scaleLength)
     }
 
     positions.set([x, y, z], i * 3)
-    const rgb: [number, number, number] =
-      kind === 2 ? [1, 0.32, 0.5] : blackbodyRgb(temperature)
+    const rgb: [number, number, number] = kind === 2 ? [1, 0.32, 0.5] : blackbodyRgb(temperature)
     colors.set([rgb[0] * brightness, rgb[1] * brightness, rgb[2] * brightness], i * 3)
     sizes[i] = starSize * (kind === 2 ? rng.range(2, 5) : rng.range(0.6, 1.6))
     kinds[i] = kind

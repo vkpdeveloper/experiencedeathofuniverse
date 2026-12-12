@@ -1,3 +1,5 @@
+import { noiseTexture } from '../../engine/universe/noise'
+import { photosphere } from '../../engine/universe/photosphere'
 import { AdditiveBlending, BackSide, Color, DoubleSide, FrontSide, ShaderMaterial, type Texture, Vector3 } from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { ATLAS_GRID } from '../../engine/universe/galaxyAtlas'
@@ -483,8 +485,9 @@ export function createSunMaterial(edge: EdgeUniforms, mirror: boolean) {
   const material = createCutSphereMaterial(
     edge,
     mirror,
-    { uCore: { value: new Color(...blackbodyRgb(5772)) }, uIntensity: { value: 1.55 } },
+    { uNoise: { value: noiseTexture() }, uCore: { value: new Color(...blackbodyRgb(5772)) }, uIntensity: { value: 1.55 } },
     /* glsl */ `
+      ${photosphere}
       uniform vec3 uCore;
       uniform float uIntensity;
       // Darkness of the nearest sunspot: 0 outside, up to 1 in its dark centre.
@@ -509,7 +512,8 @@ export function createSunMaterial(edge: EdgeUniforms, mirror: boolean) {
       vec3 surface(vec3 n, vec3 view, vec3 p, vec2 uv) {
         float mu = clamp(dot(n, view), 0.0, 1.0);
         vec3 col = uCore * (1.0 - vec3(0.47, 0.6, 0.75) * (1.0 - mu));
-        col *= 0.95 + 0.1 * fbm(p * 28.0);
+        float heat;
+        col *= .36 + .55 * convectionLight(normalize(p), 0., heat);
         col *= 1.0 - spots(p) * vec3(0.9, 0.93, 0.96);
         return col * uIntensity;
       }

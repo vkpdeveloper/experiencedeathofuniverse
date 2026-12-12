@@ -1,3 +1,5 @@
+import { noiseTexture } from '../../engine/universe/noise'
+import { photosphere } from '../../engine/universe/photosphere'
 import { AdditiveBlending, BufferAttribute, BufferGeometry, ShaderMaterial, SphereGeometry, type Texture } from 'three'
 import { blackbodyRgb } from '../../engine/physics/blackbody'
 import { createRng, deriveSeed } from '../../engine/random'
@@ -15,6 +17,7 @@ export function createStar(lut: Texture) {
   const geometry = new SphereGeometry(1, 96, 64)
   const material = new ShaderMaterial({
     uniforms: {
+      uNoise: { value: noiseTexture() },
       uLut: { value: lut },
       uLogT: { value: 3.76 },
       uBrightness: { value: 0.4 },
@@ -52,6 +55,7 @@ export function createStar(lut: Texture) {
       varying vec3 vNormal;
       varying vec3 vSurface;
       varying vec3 vView;
+      ${photosphere}
       ${simplexGlsl}
       ${blackbodyGlsl}
       void main() {
@@ -67,6 +71,9 @@ export function createStar(lut: Texture) {
         float ripple = cells * mix(0.035, 0.12, uBoil) * (1.0 - 0.9 * uHeated);
         float temp = pow(limb, 0.25) * (1.0 + ripple);
         vec3 col = blackbody(uLogT + 0.4342945 * log(temp)) * uBrightness * limb * pow(1.0 + ripple, uSlope);
+        float heat;
+        float light = convectionLight(p, uTime, heat);
+        col *= mix(.26 + .62 * light, 1., uHeated);
         // Once the sky is hotter than the star, it cooks the star from outside:
         // the outer layers glow at nearly the sky's temperature, so the dark
         // disc gets a burning rim that boils into the sky.

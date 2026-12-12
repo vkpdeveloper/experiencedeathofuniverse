@@ -4,7 +4,7 @@ import type { SoundtrackFactory } from './audio/types'
 export type Chapter = {
   /** Timeline position (0..1) where this chapter starts. */
   at: number
-  /** Short name. Never shown on screen: used for timeline markers and screen readers. */
+  /** Short name for the playback clock and chapter markers. */
   title: string
   /**
    * One true, striking fact shown briefly as the chapter begins.

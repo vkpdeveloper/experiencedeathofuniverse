@@ -1,19 +1,25 @@
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useLoader } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
-import { CustomBlending, type Mesh, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, ShaderMaterial, Vector3 } from 'three'
-import { fragment, vertex } from '../../intro/BlackHole'
+import {
+  CustomBlending,
+  type Mesh,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  PlaneGeometry,
+  ShaderMaterial,
+  TextureLoader,
+  Vector3,
+} from 'three'
+import { fragment, vertex } from './lensing'
+import { noiseTexture } from '../../engine/universe/noise'
 import { HOLE } from '../cosmos'
 
 const QUAD = new PlaneGeometry(1, 1)
 /** The hole's shadow is this many Schwarzschild radii across (half of it). */
 const SHADOW = Math.sqrt(27) / 2
 
-/**
- * The black hole at the centre of the galaxy: the intro's ray-traced hole,
- * here sized by the zoom. It lives outside the frame groups because its
- * shader works in scene units.
- */
 export function Hole() {
+  const texture = useLoader(TextureLoader, '/milky-way.webp')
   const quad = useRef<Mesh>(null)
   const material = useMemo(
     () =>
@@ -21,11 +27,12 @@ export function Hole() {
         uniforms: {
           uHole: { value: HOLE.at },
           uRs: { value: 1 },
-          uN: { value: new Vector3(0.22, 1, 0.12).normalize() },
-          uT: { value: new Vector3(1, -0.22, 0).normalize() },
+          uN: { value: new Vector3(-0.28, 1, 0.044).normalize() },
+          uT: { value: new Vector3(1, 0.28, 0).normalize() },
           uTime: { value: 0 },
-          uGain: { value: 2.4 },
-          uFlare: { value: 0 },
+          uGain: { value: 1.1 },
+          skyMap: { value: texture },
+          uNoise: { value: noiseTexture() },
         },
         vertexShader: vertex,
         fragmentShader: fragment,
@@ -35,7 +42,7 @@ export function Hole() {
         blendSrc: OneFactor,
         blendDst: OneMinusSrcAlphaFactor,
       }),
-    [],
+    [texture],
   )
   useEffect(() => () => material.dispose(), [material])
 

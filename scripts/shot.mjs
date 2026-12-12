@@ -4,7 +4,7 @@
 //
 //   node scripts/shot.mjs big-rip 0 0.25 0.5 0.75 0.98
 //   node scripts/shot.mjs menu --size=390x844
-//   node scripts/shot.mjs ""            (the intro)
+//   node scripts/shot.mjs ""            (the opening)
 //
 // Each progress value loads `#/<route>?t=<p>&paused=1`. Prints the PNG paths
 // plus any console errors. Needs the dev server (default http://localhost:5173,

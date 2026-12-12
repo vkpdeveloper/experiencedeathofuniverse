@@ -67,7 +67,7 @@ function createMoteMaterial() {
 export function Motes() {
   const geometry = useMemo(() => makeMotes(400), [])
   const material = useMemo(() => createMoteMaterial(), [])
-  const last = useRef({ zoom: Math.log(UNIVERSE.size), speed: 0 }).current
+  const last = useRef({ zoom: null as number | null, speed: 0 }).current
   useEffect(
     () => () => {
       geometry.dispose()
@@ -78,7 +78,7 @@ export function Motes() {
   useFrame((_, delta) => {
     const dt = Math.max(Math.min(delta, 0.1), 1e-3)
     const zoom = Math.log(UNIVERSE.size)
-    last.speed += ((zoom - last.zoom) / dt - last.speed) * (1 - Math.exp(-dt * 6))
+    last.speed += ((zoom - (last.zoom ?? zoom)) / dt - last.speed) * (1 - Math.exp(-dt * 6))
     last.zoom = zoom
     material.uniforms.uZoom.value = ((zoom % SPAN) + SPAN) % SPAN
     material.uniforms.uStretch.value = Math.max(-0.14, Math.min(0.14, last.speed * 0.02))

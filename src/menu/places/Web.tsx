@@ -8,7 +8,7 @@ import { createDeepFieldMaterial, DeepField } from '../../engine/universe/DeepFi
 import { ATLAS_GRID, ATLAS_KINDS } from '../../engine/universe/galaxyAtlas'
 import { alongFilament, CLUSTER_NODE, LOCAL, LONELY, UNIVERSE, web, WEB_RADIUS } from '../cosmos'
 import { createDotMaterial, dotGeometry, useDots } from '../dots'
-import { noiseTexture } from '../noise'
+import { noiseTexture } from '../../engine/universe/noise'
 
 // The large-scale structure of the universe: galaxies and thin gas strung
 // along threads between dense knots, with sheets and empty voids between.

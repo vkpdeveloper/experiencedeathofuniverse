@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-// Hash routes: "" = intro, "#/menu", "#/<scenario-id>?t=0.4&seed=7&paused=1".
+// Hash routes: "" = observatory, "#/menu", "#/<scenario-id>?t=0.4&seed=7&paused=1".
 
 export type Route = { path: string; params: URLSearchParams }
 
