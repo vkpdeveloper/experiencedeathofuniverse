@@ -18,7 +18,7 @@ type TimelineState = {
   pause: () => void
   toggle: () => void
   setSpeed: (speed: TimelineState['speed']) => void
-  load: (duration: number, progress?: number, playing?: boolean) => void
+  load: (duration: number, progress?: number, playing?: boolean, speed?: TimelineState['speed']) => void
 }
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
@@ -33,8 +33,8 @@ export const useTimeline = create<TimelineState>((set, get) => ({
   pause: () => set({ playing: false }),
   toggle: () => (get().playing ? get().pause() : get().play()),
   setSpeed: (speed) => set({ speed }),
-  load: (duration, progress = 0, playing = true) =>
-    set({ duration, progress: clamp01(progress), playing, speed: 1 }),
+  load: (duration, progress = 0, playing = true, speed = 1) =>
+    set({ duration, progress: clamp01(progress), playing, speed }),
 }))
 
 /** Current progress, for use inside useFrame. */

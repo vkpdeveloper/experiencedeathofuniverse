@@ -4,7 +4,7 @@ import { AdditiveBlending, type Mesh, PlaneGeometry, ShaderMaterial, SphereGeome
 import dayUrl from '../../scenarios/bubble-of-nothing/earth-day.jpg'
 import nightUrl from '../../scenarios/bubble-of-nothing/earth-night.jpg'
 import { EARTH, sunlight } from '../cosmos'
-import { noiseTexture } from '../noise'
+import { noiseTexture } from '../../engine/universe/noise'
 
 const LIGHT = sunlight(EARTH)
 

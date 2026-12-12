@@ -5,7 +5,7 @@ import { smoothstep } from '../../engine/mapping'
 import { makeSpiralGalaxy } from '../../engine/universe/makeGalaxy'
 import { createDotMaterial, dotGeometry, useDots } from '../dots'
 import type { Frame } from '../flight'
-import { noiseTexture } from '../noise'
+import { noiseTexture } from '../../engine/universe/noise'
 
 /**
  * The light of the billions of stars too faint to draw one by one: a flat

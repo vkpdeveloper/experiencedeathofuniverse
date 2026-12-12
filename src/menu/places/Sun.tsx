@@ -1,9 +1,11 @@
+import { photosphere } from '../../engine/universe/photosphere'
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
-import { AdditiveBlending, type Mesh, PlaneGeometry, ShaderMaterial, SphereGeometry } from 'three'
+import { AdditiveBlending, type Group, type Mesh, PlaneGeometry, ShaderMaterial, SphereGeometry } from 'three'
 import { smoothstep } from '../../engine/mapping'
+import { Prominences } from './Prominences'
 import { SUN } from '../cosmos'
-import { noiseTexture } from '../noise'
+import { noiseTexture } from '../../engine/universe/noise'
 
 /** The Sun's surface: boiling grains of hot gas, a few dark spots, and an edge that dims to orange. */
 function createSurfaceMaterial() {
@@ -26,34 +28,20 @@ function createSurfaceMaterial() {
     `,
     fragmentShader: /* glsl */ `
       #include <logdepthbuf_pars_fragment>
-      uniform sampler2D uNoise;
       uniform float uTime;
       varying vec3 vObj;
       varying vec3 vNormal;
       varying vec3 vView;
-      // The flat noise wrapped onto the ball from three sides and blended.
-      vec4 wrap(vec3 n, float scale, float drift) {
-        vec3 w = pow(abs(n), vec3(4.0));
-        w /= w.x + w.y + w.z;
-        return texture2D(uNoise, n.yz * scale + drift) * w.x
-             + texture2D(uNoise, n.zx * scale + drift * 1.3) * w.y
-             + texture2D(uNoise, n.xy * scale - drift) * w.z;
-      }
+      ${photosphere}
       void main() {
         #include <logdepthbuf_fragment>
         vec3 n = normalize(vObj);
         float mu = max(dot(normalize(vNormal), normalize(vView)), 0.0);
-        vec4 wide = wrap(n, 0.35, uTime * 0.0015);
-        vec4 cells = wrap(n, 2.6, uTime * 0.004);
-        vec4 other = wrap(n, 2.6, 0.37 - uTime * 0.004);
-        float grain = mix(cells.r, other.g, 0.5) * 2.0 - 0.5;
-        float spots = smoothstep(0.33, 0.22, wide.b);
-        float flare = smoothstep(0.58, 0.85, wide.a);
-        // The edge shows higher, cooler layers, so it is dimmer and redder.
-        float limb = 0.3 + 0.7 * pow(mu, 0.5);
-        vec3 col = mix(vec3(0.95, 0.2, 0.02), vec3(1.0, 0.62, 0.2), limb);
-        col *= limb * (0.55 + 0.75 * grain) * (1.0 - 0.8 * spots) * (1.0 + 0.9 * flare * grain);
-        gl_FragColor = vec4(col * 1.25, 1.0);
+        float heat;
+        float light = convectionLight(n, uTime, heat);
+        float limb = .27 + .73 * pow(mu, .55);
+        vec3 col = mix(vec3(1., .106, .008), vec3(1., .55, .15), heat * limb);
+        gl_FragColor = vec4(col * light * limb * 1.28, 1.);
       }
     `,
     // Drawn with the see-through things so it can cover the sky's stars.
@@ -81,10 +69,11 @@ function createCoronaMaterial() {
         float turn = atan(vP.y, vP.x) / 6.2832;
         float rays = texture2D(uNoise, vec2(turn * 4.0, r * 0.04 + uTime * 0.002)).r;
         float fine = texture2D(uNoise, vec2(turn * 15.0, r * 0.07 - uTime * 0.003)).g;
-        float fall = pow(1.0 / max(r, 1.0), 3.4);
-        float corona = fall * (0.12 + 1.1 * rays * rays + 0.4 * fine * rays);
+        float strands = texture2D(uNoise, vec2(turn*72. + fine, r*1.2 - uTime*.018)).b;
+        float fall = pow(1.0 / max(r, 1.0), 5.4);
+        float corona = fall * (0.03 + 1.5 * rays * rays * fine + 1.4 * pow(strands, 2.) * exp(-24.*abs(r-1.)));
         corona *= smoothstep(0.97, 1.02, r) * (1.0 - smoothstep(3.6, 5.0, r));
-        gl_FragColor = vec4(mix(vec3(1.0, 0.55, 0.22), vec3(1.0, 0.86, 0.66), fall) * corona, 1.0);
+        gl_FragColor = vec4(mix(vec3(1.0, 0.23, 0.05), vec3(1.0, 0.38, 0.08), fall) * corona, 1.0);
       }
     `,
     transparent: true,
@@ -125,14 +114,14 @@ function createGlareMaterial() {
   })
 }
 
-const BALL = new SphereGeometry(1, 64, 32)
+const BALL = new SphereGeometry(1, 160, 96)
 const CORONA = new PlaneGeometry(10, 10)
 const GLARE = new PlaneGeometry(1, 1)
 /** The glare's width on screen, in CSS pixels. */
 const GLARE_PIXELS = 170
 
 export function Sun() {
-  const ball = useRef<Mesh>(null)
+  const ball = useRef<Group>(null)
   const corona = useRef<Mesh>(null)
   const glare = useRef<Mesh>(null)
   const surface = useMemo(() => createSurfaceMaterial(), [])
@@ -151,7 +140,11 @@ export function Sun() {
     surface.uniforms.uTime.value = clock.elapsedTime
     coronaMaterial.uniforms.uTime.value = clock.elapsedTime
     if (ball.current) ball.current.rotation.y += 0.008 * Math.min(dt, 0.1)
-    corona.current?.quaternion.copy(camera.quaternion)
+    if (corona.current) {
+      corona.current.quaternion.copy(camera.quaternion)
+      const ratio = Math.min(.95, SUN.size / camera.position.distanceTo(SUN.at))
+      corona.current.scale.setScalar(1 / Math.sqrt(1 - ratio * ratio))
+    }
     // Scene units per pixel at the Sun, and so how many pixels its radius covers.
     const perPixel = (2 * camera.position.distanceTo(SUN.at)) / (camera.projectionMatrix.elements[5] * size.height)
     const pixels = SUN.size / perPixel
@@ -164,7 +157,10 @@ export function Sun() {
 
   return (
     <>
-      <mesh ref={ball} geometry={BALL} material={surface} />
+      <group ref={ball}>
+        <mesh geometry={BALL} material={surface} />
+        <Prominences />
+      </group>
       <mesh ref={corona} geometry={CORONA} material={coronaMaterial} renderOrder={1} />
       <mesh ref={glare} geometry={GLARE} material={glareMaterial} renderOrder={2} frustumCulled={false} />
     </>

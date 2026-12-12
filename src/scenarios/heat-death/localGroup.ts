@@ -1,3 +1,4 @@
+import { spiralStructure, transmission } from '../../engine/universe/makeGalaxy'
 import { lerp } from '../../engine/mapping'
 import { createRng, deriveSeed, type Rng } from '../../engine/random'
 import {
@@ -49,7 +50,7 @@ export type GalaxySpec = {
 
 // Disk scale lengths: Milky Way ~2.6 kpc, Andromeda ~5 kpc, M33 ~1.5 kpc, LMC ~1.4 kpc.
 export const GALAXIES: GalaxySpec[] = [
-  { frame: 0, host: 0, stars: 72_000, scaleLength: 0.0026, arms: 2, pitch: 16, bulgeFraction: 0.16, youngFraction: 0.32, merge: [4.2, 9.6] },
+  { frame: 0, host: 0, stars: 119_000, scaleLength: 0.0026, arms: 2, pitch: 16, bulgeFraction: 0.16, youngFraction: 0.32, merge: [4.2, 9.6] },
   { frame: 1, host: 1, stars: 92_000, scaleLength: 0.0045, arms: 2, pitch: 13, bulgeFraction: 0.24, youngFraction: 0.22, merge: [4.2, 9.6] },
   { frame: 2, host: 2, stars: 12_000, scaleLength: 0.0015, arms: 2, pitch: 24, bulgeFraction: 0.02, youngFraction: 0.42, merge: [11, 32] },
   { frame: 3, host: 0, stars: 7_000, scaleLength: 0.0013, arms: 1, pitch: 30, bulgeFraction: 0, youngFraction: 0.4, merge: [4.2, 9.6], irregular: true },
@@ -163,12 +164,12 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
         const r = -g.scaleLength * Math.log(Math.max(1e-6, rng.next() * rng.next()))
         const young = rng.next() < g.youngFraction
         const arm = rng.int(0, g.arms)
-        const spread = young ? 0.28 : 1.1
+        const spread = young ? 0.38 : 1.1
         const theta =
           armPhase +
           (arm * 2 * Math.PI) / g.arms +
           Math.log(Math.max(r, 0.05 * g.scaleLength) / g.scaleLength) / tanPitch +
-          rng.normal() * spread
+          spiralStructure(r / g.scaleLength, armPhase + arm * 2.7) + rng.normal() * spread
         x = Math.cos(theta) * r
         z = Math.sin(theta) * r
         y = rng.normal() * (young ? 0.025 : 0.08) * g.scaleLength
@@ -262,6 +263,7 @@ export function makeLocalGroup(seed: number): LocalGroupCloud {
         // A few supernovae sparkle while the young population still exists.
         if (kind === Kind.Young && rng.next() < 0.007) supernova = rng.range(8.2, Math.min(etaDeath, 10.4))
       }
+      if (!bulge) brightness *= transmission(x / g.scaleLength, z / g.scaleLength)
       cloud.life.set([etaDeath, etaSecond, temperature, brightness], i * 4)
       // fate.z is a moment in the star's story: its supernova (young stars) or its late birth.
       cloud.fate.set([kind, remnant, supernova || born, starSize * (kind === Kind.Gas ? rng.range(1.2, 2.2) : rng.range(0.7, 1.5))], i * 4)

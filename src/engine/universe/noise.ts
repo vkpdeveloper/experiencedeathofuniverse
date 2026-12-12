@@ -1,5 +1,5 @@
-import { DataTexture, LinearFilter, RepeatWrapping, RGBAFormat } from 'three'
-import { createRng } from '../engine/random'
+import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, RGBAFormat } from 'three'
+import { createRng } from '../random'
 
 const SIZE = 256
 
@@ -43,7 +43,9 @@ function createNoiseTexture() {
   }
   const texture = new DataTexture(data, SIZE, SIZE, RGBAFormat)
   texture.wrapS = texture.wrapT = RepeatWrapping
-  texture.magFilter = texture.minFilter = LinearFilter
+  texture.magFilter = LinearFilter
+  texture.minFilter = LinearMipmapLinearFilter
+  texture.generateMipmaps = true
   texture.needsUpdate = true
   return texture
 }

@@ -1,6 +1,6 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useRef } from 'react'
-import { Vector3 } from 'three'
+import { Quaternion, Vector3 } from 'three'
 import { getProgress } from './timeline'
 
 /** The parts of drei's OrbitControls this hook drives. */
@@ -29,7 +29,16 @@ export function useShots(shots: Shot[], glideSeconds = 2.2) {
   const camera = useThree((s) => s.camera)
   const controls = useThree((s) => s.controls) as OrbitControls | null
   const active = useRef(-1)
-  const glide = useRef<{ fromPos: Vector3; fromTarget: Vector3; t: number } | null>(null)
+  const glide = useRef<{
+    from: Vector3
+    target: Vector3
+    end: Vector3
+    rotation: Quaternion
+    distance: number
+    ratio: number
+    t: number
+  } | null>(null)
+  const rotation = useRef(new Quaternion()).current
 
   useFrame((state, dt) => {
     if (!controls) return
@@ -41,15 +50,31 @@ export function useShots(shots: Shot[], glideSeconds = 2.2) {
     if (index !== active.current) {
       const first = active.current === -1
       active.current = index
-      controls.minDistance = shot.minDistance ?? 0
-      controls.maxDistance = shot.maxDistance ?? Infinity
       if (first) {
+        controls.minDistance = shot.minDistance ?? 0
+        controls.maxDistance = shot.maxDistance ?? Infinity
         camera.position.set(...shot.position)
         controls.target.set(...shot.target)
         controls.update()
         glide.current = null
       } else {
-        glide.current = { fromPos: camera.position.clone(), fromTarget: controls.target.clone(), t: 0 }
+        // Interpolate the direction around the subject and the distance in
+        // log space. A straight chord would cut through the object on a turn.
+        const end = new Vector3(...shot.target)
+        const from = camera.position.clone().sub(controls.target)
+        const to = new Vector3(...shot.position).sub(end)
+        const distance = Math.max(1e-12, from.length())
+        glide.current = {
+          from,
+          target: controls.target.clone(),
+          end,
+          distance,
+          ratio: to.length() / distance,
+          rotation: new Quaternion().setFromUnitVectors(from.normalize(), to.normalize()),
+          t: 0,
+        }
+        controls.minDistance = 0
+        controls.maxDistance = Infinity
       }
     }
 
@@ -57,10 +82,19 @@ export function useShots(shots: Shot[], glideSeconds = 2.2) {
     if (g) {
       g.t = Math.min(1, g.t + dt / glideSeconds)
       const k = ease(g.t)
-      camera.position.lerpVectors(g.fromPos, new Vector3(...shot.position), k)
-      controls.target.lerpVectors(g.fromTarget, new Vector3(...shot.target), k)
+      rotation.identity().slerp(g.rotation, k)
+      controls.target.lerpVectors(g.target, g.end, k)
+      camera.position
+        .copy(g.from)
+        .applyQuaternion(rotation)
+        .multiplyScalar(g.distance * g.ratio ** k)
+        .add(controls.target)
+      if (g.t >= 1) {
+        controls.minDistance = shot.minDistance ?? 0
+        controls.maxDistance = shot.maxDistance ?? Infinity
+        glide.current = null
+      }
       controls.update()
-      if (g.t >= 1) glide.current = null
       state.invalidate()
     }
   })

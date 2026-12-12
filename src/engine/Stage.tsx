@@ -1,3 +1,4 @@
+import { FlightCamera } from './FlightCamera'
 import { OrbitControls } from '@react-three/drei'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { useEffect, type ReactNode } from 'react'
@@ -29,13 +30,21 @@ function RedrawOnScrub() {
  * target so the view is never still; a scene can change or stop that with
  * `useThree((s) => s.controls)` and `autoRotateSpeed` (e.g. 0 to freeze).
  */
-export function Stage({ children, interactive = true }: { children: ReactNode; interactive?: boolean }) {
+export function Stage({
+  children,
+  interactive = true,
+  flying = false,
+}: {
+  children: ReactNode
+  interactive?: boolean
+  flying?: boolean
+}) {
   const playing = useTimeline((s) => s.playing)
   return (
     <Canvas
       className="!fixed inset-0"
       frameloop={playing || !interactive ? 'always' : 'demand'}
-      dpr={[1, 2]}
+      dpr={[1, 1.6]}
       camera={{ fov: 55, near: 1e-6, far: 1e9, position: [0, 0, 10] }}
       gl={{ antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' }}
       onCreated={({ gl }) => gl.setClearColor('#000000')}
@@ -50,11 +59,13 @@ export function Stage({ children, interactive = true }: { children: ReactNode; i
           zoomSpeed={0.7}
           rotateSpeed={0.5}
           enablePan={false}
-          autoRotate
+          enabled={!flying}
+          autoRotate={playing && !flying}
           autoRotateSpeed={0.25}
         />
       )}
       {children}
+      {flying && <FlightCamera directed={interactive} />}
     </Canvas>
   )
 }

@@ -2,7 +2,7 @@ import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import { DoubleSide, Quaternion, RingGeometry, ShaderMaterial, SphereGeometry, Vector3 } from 'three'
 import { GIANT, sunlight } from '../cosmos'
-import { noiseTexture } from '../noise'
+import { noiseTexture } from '../../engine/universe/noise'
 
 const RING_INNER = 1.25
 const RING_OUTER = 2.35

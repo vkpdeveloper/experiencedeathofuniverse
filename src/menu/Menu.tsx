@@ -1,170 +1,203 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Arrow, Controls, Mark, Pilot } from '../Controls'
 import { CinematicEffects } from '../engine/CinematicEffects'
-import { navigate } from '../engine/route'
+import { navigate, type Route } from '../engine/route'
 import { Stage } from '../engine/Stage'
+import { scenarios } from '../scenarios'
 import { formatWidth, places } from './cosmos'
 import { Universe } from './Universe'
+import { useAmbience } from './useAmbience'
+import { useExplore } from './useExplore'
 
-const clamp = (i: number) => Math.min(places.length - 1, Math.max(0, i))
+const home = places.findIndex((p) => p.id === 'conformal-cyclic')
 
-// Coming back from an ending puts you back at its place.
-let lastPick = 0
-
-/**
- * One universe, from all of it down to a single atom, with each ending at
- * the place where it happens. Stepping to the next ending dives deeper;
- * stepping back pulls out. Scroll, swipe, drag or use the arrow keys, or
- * pick a name from the row along the bottom.
- */
-export function Menu() {
-  const [index, setIndex] = useState(lastPick)
-  const drag = useRef<{ x: number; y: number } | null>(null)
-  const wheel = useRef({ sum: 0, at: 0 })
-  const names = useRef<HTMLElement>(null)
+export function Menu({ route }: { route: Route }) {
+  const browse = !!route.path
+  const pick = places.findIndex((p) => p.id === route.params.get('at'))
+  const [index, setIndex] = useState(pick < 0 ? home : pick)
+  const [flying, setFlying] = useState(false)
+  const [departing, setDeparting] = useState(false)
+  const { view, free, reset } = useExplore(flying || departing)
+  useAmbience(index)
+  const selected = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: 'nearest' })
+  }, [index, browse, free])
   const width = useRef<HTMLSpanElement>(null)
-
-  const select = useCallback((i: number) => setIndex(clamp(i)), [])
-  const open = useCallback((i: number) => {
-    lastPick = i
-    navigate(places[i].id)
-  }, [])
-
-  // The size of the view ticks through the powers of ten during a flight,
-  // far too often to go through React.
-  const showWidth = useCallback((metres: number) => {
-    const text = formatWidth(metres)
-    if (width.current && width.current.textContent !== text) width.current.textContent = text
-  }, [])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-        e.preventDefault()
-        select(index + 1)
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-        e.preventDefault()
-        select(index - 1)
-      } else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
-        open(index)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [index, select, open])
-
-  // On narrow screens the row of names scrolls; keep the pick in the middle.
-  useEffect(() => {
-    const row = names.current
-    const item = row?.children[index]
-    if (!row || !(item instanceof HTMLElement)) return
-    row.scrollTo({ left: item.offsetLeft - (row.clientWidth - item.clientWidth) / 2, behavior: 'smooth' })
-  }, [index])
-
-  const onPointerDown = (e: PointerEvent) => {
-    drag.current = { x: e.clientX, y: e.clientY }
-  }
-  const onPointerMove = (e: PointerEvent) => {
-    if (!drag.current) return
-    const dx = e.clientX - drag.current.x
-    const dy = e.clientY - drag.current.y
-    const far = Math.abs(dx) > Math.abs(dy) ? dx : dy
-    // Each 70px of swipe is one step: left or up goes deeper.
-    if (Math.abs(far) < 70) return
-    select(index - Math.sign(far))
-    drag.current = { x: e.clientX, y: e.clientY }
-  }
-  const endDrag = () => {
-    drag.current = null
-  }
-
-  const onWheel = (e: WheelEvent) => {
-    const now = performance.now()
-    // One step per flick: trackpads keep sending small deltas after it.
-    if (now - wheel.current.at < 220) return
-    wheel.current.sum += Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
-    if (Math.abs(wheel.current.sum) < 40) return
-    select(index + Math.sign(wheel.current.sum))
-    wheel.current = { sum: 0, at: now }
-  }
-
   const place = places[index]
-  const arrow =
-    'pointer-events-auto grid size-11 shrink-0 place-items-center rounded-full text-2xl text-white/50 transition-colors hover:text-white disabled:opacity-0'
-
+  const select = (i: number) => {
+    setFlying(false)
+    reset()
+    setIndex(i)
+  }
+  const next = (n: number) => select((index + n + places.length) % places.length)
+  const start = () => {
+    if (browse) navigate(place.id)
+    else if (matchMedia('(prefers-reduced-motion: reduce)').matches) navigate(scenarios[0].id + '?journey=1')
+    else setDeparting(true)
+  }
+  useEffect(() => {
+    if (!departing) return
+    const startTime = performance.now()
+    view.free = true
+    let frame = requestAnimationFrame(function dive(now) {
+      const t = Math.min(1, (now - startTime) / 950)
+      view.zoom = 1 - 0.78 * t * t
+      if (t < 1) frame = requestAnimationFrame(dive)
+    })
+    const timer = setTimeout(() => navigate(scenarios[0].id + '?journey=1'), 1150)
+    return () => {
+      clearTimeout(timer)
+      cancelAnimationFrame(frame)
+    }
+  }, [departing, view])
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (departing) return
+      if (e.key === 'f' && free && !e.repeat) setFlying(!flying)
+      if (flying) {
+        if (e.key === 'Escape') setFlying(false)
+        return
+      }
+      if (e.key === 'Escape') {
+        if (free) reset()
+        else navigate('')
+      }
+      if (e.key === 'ArrowRight') next(1)
+      if (e.key === 'ArrowLeft') next(-1)
+      if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) start()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
   return (
-    <main
-      className="fixed inset-0 touch-none overflow-hidden select-none"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onPointerLeave={endDrag}
-      onWheel={onWheel}
-    >
-      <Stage interactive={false}>
-        <Universe index={index} onWidth={showWidth} />
-        <CinematicEffects bloom={0.9} bloomThreshold={0.3} />
+    <main className={departing ? 'observatory departing' : 'observatory'}>
+      <Stage interactive={false} flying={flying}>
+        <Universe
+          index={index}
+          view={view}
+          onWidth={(m) => {
+            const text = formatWidth(m)
+            if (width.current && width.current.textContent !== text) width.current.textContent = text
+          }}
+        />
+        <CinematicEffects bloom={0.68} bloomThreshold={0.4} vignette={0.45} />
       </Stage>
-
-      <h1 className="sr-only">Choose an ending</h1>
-
-      <div className="menu-in pointer-events-none fixed inset-x-0 bottom-0 flex flex-col items-center bg-linear-to-t from-black/70 to-transparent pt-16 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <p className="px-4 text-center text-[13px] text-white/60 text-shadow-lg">
-          {place.where}
-          <span className="mx-2 text-white/30">/</span>
-          <span ref={width} className="tabular-nums" />
-        </p>
-        <div className="mt-1 flex w-full max-w-xl items-center justify-between px-2">
-          <button
-            tabIndex={-1}
-            aria-label="Previous ending"
-            disabled={index === 0}
-            onClick={() => select(index - 1)}
-            className={arrow}
-          >
-            ‹
-          </button>
-          <button
-            onClick={() => open(index)}
-            className="pointer-events-auto flex min-w-0 flex-col items-center gap-3 rounded-lg px-3 py-2 focus-visible:outline-2 focus-visible:outline-white/70"
-          >
-            <span className="text-center text-3xl font-light text-white text-shadow-lg sm:text-4xl">{place.title}</span>
-            <span className="rounded-full border border-white/30 px-4 py-1 text-xs tracking-[0.2em] text-white/80 uppercase">
-              Watch
-            </span>
-          </button>
-          <button
-            tabIndex={-1}
-            aria-label="Next ending"
-            disabled={index === places.length - 1}
-            onClick={() => select(index + 1)}
-            className={arrow}
-          >
-            ›
-          </button>
-        </div>
-
-        <nav
-          ref={names}
-          aria-label="All endings"
-          className="pointer-events-auto relative mt-5 flex max-w-full touch-pan-x [scrollbar-width:none] gap-1 overflow-x-auto px-3 sm:mt-7"
-        >
-          {places.map((p, i) => (
-            <button
-              key={p.id}
-              onClick={() => (i === index ? open(i) : select(i))}
-              // Tabbing through the names flies to each one.
-              onFocus={(e) => e.currentTarget.matches(':focus-visible') && select(i)}
-              aria-current={i === index}
-              className={`shrink-0 rounded-full px-2.5 py-2 text-[13px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/70 ${
-                i === index ? 'text-white' : 'text-white/45 hover:text-white/80'
-              }`}
-            >
-              {p.title}
+      <div className={`shade ${free ? 'looking' : ''}`} />
+      <header className="mast">
+        <Mark browse={browse} onHome={() => select(home)} />
+        <Controls />
+      </header>
+      {!free && !browse && (
+        <section className="opening">
+          <h1>
+            Death <i>of the</i>
+            <br />
+            Universe
+          </h1>
+          <p>Experience twelve ways the universe could end.</p>
+          <div className="actions">
+            <button className="primary" onClick={start}>
+              <svg width="15" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden>
+                <path d="M2 1.8Q2 .4 3.3 1.1L13 7.25Q14 8 13 8.75L3.3 14.9Q2 15.6 2 14.2Z" />
+              </svg>
+              Begin journey
             </button>
-          ))}
-        </nav>
-      </div>
+            <button className="secondary" onClick={() => navigate('menu')}>
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 18 18"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                fill="none"
+                aria-hidden
+              >
+                <path d="M1 1h6v6H1zM11 1h6v6h-6zM1 11h6v6H1zM11 11h6v6h-6z" />
+              </svg>
+              All endings
+            </button>
+          </div>
+        </section>
+      )}
+      {!free && browse && (
+        <section className="catalog">
+          <h1>All endings</h1>
+          <nav aria-label="All endings">
+            {scenarios.map((s, i) => (
+              <button
+                key={s.id}
+                ref={s.id === place.id ? selected : null}
+                aria-current={s.id === place.id}
+                onClick={() => select(places.findIndex((p) => p.id === s.id))}
+              >
+                <span>{String(i + 1).padStart(2, '0')}</span>
+                {s.title}
+                {s.id === place.id && <Arrow />}
+              </button>
+            ))}
+          </nav>
+          <button className="primary" onClick={start}>
+            Play {place.title}
+            <Arrow />
+          </button>
+          <small>
+            Sky adapted from{' '}
+            <a href="https://www.eso.org/public/images/eso0932a/" target="_blank" rel="noreferrer">
+              ESO/S. Brunier
+            </a>{' '}
+            ·{' '}
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">
+              CC BY 4.0
+            </a>
+          </small>
+        </section>
+      )}
+      {flying ? (
+        <Pilot onExit={() => setFlying(false)} />
+      ) : (
+        <footer className="foot">
+          {free ? (
+            <div className="actions">
+              <button className="secondary" onClick={reset}>
+                <Arrow back />
+                Return to view
+              </button>
+              <button className="secondary" onClick={() => setFlying(true)}>
+                Free flight
+              </button>
+            </div>
+          ) : (
+            <div className="hint">
+              <svg
+                width="17"
+                height="22"
+                viewBox="0 0 17 22"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                aria-hidden
+              >
+                <rect x="1.5" y="1" rx="7" width="14" height="20" />
+                <path d="M8.5 5v5" />
+              </svg>
+              Drag to orbit <span /> Scroll to zoom
+            </div>
+          )}
+          <div className="locations">
+            <div>
+              <strong aria-live="polite">{place.where}</strong>
+              <span ref={width}>{formatWidth(place.across)}</span>
+            </div>
+            <button className="round" aria-label="Previous location" onClick={() => next(-1)}>
+              <Arrow back />
+            </button>
+            <button className="round" aria-label="Next location" onClick={() => next(1)}>
+              <Arrow />
+            </button>
+          </div>
+        </footer>
+      )}
     </main>
   )
 }

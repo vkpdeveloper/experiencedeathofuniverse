@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 // One AudioContext for the whole app. Browsers only allow audio to start from
 // a user gesture, so the context is created and resumed on the first tap, click
-// or key press (the intro needs taps, so it is unlocked before any ending).
+// or key press.
 
 /**
  * A soft clipper for whatever the limiter's 2 ms attack lets through (the
@@ -63,9 +63,6 @@ export function getAudio() {
   }
   return audio
 }
-
-/** True once a tap, click or key press has let sound start. */
-export const audioRunning = () => audio?.ctx.state === 'running'
 
 function unlock() {
   // iOS: play through the silent switch, like a video would.

@@ -248,6 +248,17 @@ export function createLocalGroupMaterial(lut: Texture) {
 
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
+        // Reserve a few bright cores against the much fainter unresolved
+        // population. Diffuse gas fills more of the arm than a point source.
+        float resolved = 1.0 - smoothstep(10.1, 11.0, eta);
+        float luminous = pow(late.w, 18.);
+        if (kind > 1.5) {
+          size *= 2.8;
+          col *= .09;
+        } else {
+          size *= mix(1., .57 + .53 * luminous, resolved);
+          col *= mix(1., .59 + 2.45 * luminous, resolved);
+        }
         float px = size * projectionMatrix[1][1] * uViewportHeight * 0.5 / max(-mv.z, 1e-9);
         // Unresolved points keep a minimum size but lose brightness (flux is conserved).
         float minPx = uMinPixels * uPixelRatio;

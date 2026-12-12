@@ -188,14 +188,14 @@ const spots: Record<ScenarioId, Spot> = {
     pose: { frame: NEBULA, center: new Vector3(), distance: 3.6, facing: facing([0.3, 0.2, 1]) },
   },
   'conformal-cyclic': {
-    where: 'The black hole at the heart of the galaxy',
+    where: 'Supermassive black hole',
     across: 2e11,
-    pose: { frame: HOLE, center: new Vector3(), distance: 15, facing: facing([0.2, 0.17, 1], -0.12) },
+    pose: { frame: HOLE, center: new Vector3(), distance: 4.95, facing: facing([0, 0, 1]) },
   },
   'little-rip': {
     where: 'The Sun',
     across: 1.39e9,
-    pose: { frame: SUN, center: new Vector3(), distance: 4.6, facing: facing([-0.5, 0.25, 1]) },
+    pose: { frame: SUN, center: new Vector3(), distance: 3.3, facing: facing([-0.5, 0.25, 1]) },
   },
   'end-of-time': {
     where: 'A ringed giant planet',

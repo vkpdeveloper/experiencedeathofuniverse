@@ -1,3 +1,5 @@
+import { noiseTexture } from '../../engine/universe/noise'
+import { photosphere } from '../../engine/universe/photosphere'
 import { AdditiveBlending, CanvasTexture, Color, ShaderMaterial, SpriteMaterial } from 'three'
 
 // A red dwarf's surface: blackbody colour with limb darkening and slowly
@@ -29,6 +31,7 @@ export const NOISE_GLSL = /* glsl */ `
 export function createStarSurfaceMaterial() {
   return new ShaderMaterial({
     uniforms: {
+      uNoise: { value: noiseTexture() },
       uColor: { value: new Color(1, 0.5, 0.2) },
       uIntensity: { value: 2 },
       uOpacity: { value: 1 },
@@ -49,6 +52,7 @@ export function createStarSurfaceMaterial() {
     `,
     fragmentShader: /* glsl */ `
       #include <logdepthbuf_pars_fragment>
+      ${photosphere}
       ${NOISE_GLSL}
       uniform vec3 uColor;
       uniform float uIntensity;
@@ -66,6 +70,8 @@ export function createStarSurfaceMaterial() {
         float cells = fbm(p + vec3(0.0, uFlow, uFlow * 0.7));
         float spots = smoothstep(0.62, 0.75, fbm(p * 0.35 + 11.0 + uFlow * 0.2));
         float g = 0.72 + 0.55 * cells - 0.35 * spots;
+        float heat;
+        g *= .23 + .7 * convectionLight(normalize(vPos), uFlow * 3., heat);
         gl_FragColor = vec4(uColor * uIntensity * limb * g * uOpacity, 1.0);
       }
     `,
